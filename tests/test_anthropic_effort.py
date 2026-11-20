@@ -40,6 +40,8 @@ class TestEffortGate:
         [
             "claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7",
             "claude-sonnet-4-6",
+            # Current generation, including Haiku 5.5 (the first Haiku to accept effort).
+            "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5",
         ],
     )
     def test_current_opus_and_sonnet_receive_effort(self, monkeypatch, model):

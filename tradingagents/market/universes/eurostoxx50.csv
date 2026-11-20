@@ -1,0 +1,51 @@
+ticker,name,sector
+ABI.BR,Anheuser-Busch InBev,Consumer Staples
+AD.AS,Ahold Delhaize,Consumer Staples
+ADS.DE,Adidas,Consumer Discretionary
+ADYEN.AS,Adyen,Financials
+AI.PA,Air Liquide,Materials
+AIR.PA,Airbus,Industrials
+ALV.DE,Allianz,Financials
+ARGX.BR,Argenx,Health Care
+ASML.AS,ASML Holding,Information Technology
+BAS.DE,BASF,Materials
+BAYN.DE,Bayer,Health Care
+BBVA.MC,BBVA,Financials
+BMW.DE,BMW,Consumer Discretionary
+BN.PA,Danone,Consumer Staples
+BNP.PA,BNP Paribas,Financials
+CS.PA,Axa,Financials
+DB1.DE,Deutsche Börse,Financials
+DBK.DE,Deutsche Bank,Financials
+DG.PA,Vinci SA,Industrials
+DHL.DE,Deutsche Post,Industrials
+DTE.DE,Deutsche Telekom,Communication
+EL.PA,EssilorLuxottica,Health Care
+ENEL.MI,Enel,Utilities
+ENGI.PA,Engie,Utilities
+ENI.MI,Eni,Energy
+ENR.DE,Siemens Energy,Industrials
+IBE.MC,Iberdrola,Utilities
+IFX.DE,Infineon Technologies,Information Technology
+INGA.AS,ING Group,Financials
+ISP.MI,Intesa Sanpaolo,Financials
+ITX.MC,Inditex,Consumer Discretionary
+MBG.DE,Mercedes-Benz Group,Consumer Discretionary
+MC.PA,LVMH Moët Hennessy Louis Vuitton,Consumer Discretionary
+MUV2.DE,Munich Re,Financials
+NDA-FI.HE,Nordea,Financials
+NOKIA.HE,Nokia,Information Technology
+OR.PA,L'Oréal,Consumer Staples
+PRX.AS,Prosus,Consumer Discretionary
+RACE.MI,Ferrari,Consumer Discretionary
+RHM.DE,Rheinmetall,Industrials
+RMS.PA,Hermès,Consumer Discretionary
+SAF.PA,Safran,Industrials
+SAN.MC,Banco Santander,Financials
+SAN.PA,Sanofi,Health Care
+SAP.DE,SAP,Information Technology
+SGO.PA,Saint-Gobain,Industrials
+SIE.DE,Siemens,Industrials
+SU.PA,Schneider Electric,Industrials
+TTE.PA,TotalEnergies,Energy
+UCG.MI,UniCredit,Financials

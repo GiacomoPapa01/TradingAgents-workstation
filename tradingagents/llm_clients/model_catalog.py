@@ -94,14 +94,18 @@ MODEL_OPTIONS: ProviderModeOptions = {
     },
     "anthropic": {
         "quick": [
-            ("Claude Sonnet 5 - Best speed and intelligence balance", "claude-sonnet-5"),
-            ("Claude Haiku 4.5 - Fastest with near-frontier intelligence", "claude-haiku-4-5"),
+            ("Claude Sonnet 5.5 - Current Sonnet, best speed and intelligence balance", "claude-sonnet-5-5"),
+            ("Claude Haiku 5.5 - Current Haiku, cheapest with near-frontier intelligence", "claude-haiku-5-5"),
+            ("Claude Sonnet 5 - Previous Sonnet", "claude-sonnet-5"),
+            ("Claude Haiku 4.5 - Previous Haiku", "claude-haiku-4-5"),
         ],
         "deep": [
-            ("Claude Fable 5 - Most capable, long-running agents", "claude-fable-5"),
-            ("Claude Opus 4.8 - Frontier agentic coding and reasoning", "claude-opus-4-8"),
-            ("Claude Sonnet 5 - Near-frontier intelligence at Sonnet cost", "claude-sonnet-5"),
-            ("Claude Opus 4.7 - Previous frontier, long-running agents", "claude-opus-4-7"),
+            ("Claude Opus 5.5 - Current Opus, frontier reasoning at a lower price", "claude-opus-5-5"),
+            ("Claude Fable 5.1 - Most capable, long-running agents", "claude-fable-5-1"),
+            ("Claude Opus 5 - Previous Opus, thinking on by default", "claude-opus-5"),
+            ("Claude Sonnet 5.5 - Near-frontier intelligence at Sonnet cost", "claude-sonnet-5-5"),
+            ("Claude Fable 5 - Previous Fable", "claude-fable-5"),
+            ("Claude Opus 4.8 - Previous-generation Opus", "claude-opus-4-8"),
         ],
     },
     "google": {

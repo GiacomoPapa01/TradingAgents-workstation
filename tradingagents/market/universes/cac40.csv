@@ -1,0 +1,41 @@
+ticker,name,sector
+AC.PA,Accor,Consumer Services
+ACA.PA,Crédit Agricole,Financial Services
+AI.PA,Air Liquide,Basic Materials
+AIR.PA,Airbus,Industrials
+BN.PA,Danone,Consumer Defensive
+BNP.PA,BNP Paribas,Financial Services
+BVI.PA,Bureau Veritas,Industrials
+CA.PA,Carrefour,Consumer Defensive
+CAP.PA,Capgemini,Technology
+CS.PA,Axa,Financial Services
+DG.PA,Vinci,Industrials
+DSY.PA,Dassault Systèmes,Technology
+EL.PA,EssilorLuxottica,Healthcare
+EN.PA,Bouygues,Industrials
+ENGI.PA,Engie,Utilities
+ENX.PA,Euronext,Financial Services
+ERF.PA,Eurofins Scientific,Healthcare
+FGR.PA,Eiffage,Industrials
+GLE.PA,Société Générale,Financial Services
+HO.PA,Thales,Industrials
+KER.PA,Kering,Consumer Cyclical
+LR.PA,Legrand,Industrials
+MC.PA,LVMH,Consumer Cyclical
+ML.PA,Michelin,Industrials
+MT.AS,ArcelorMittal,Basic Materials
+OR.PA,L'Oréal,Consumer Defensive
+ORA.PA,Orange,Communication Services
+PUB.PA,Publicis,Communication Services
+RI.PA,Pernod Ricard,Consumer Defensive
+RMS.PA,Hermès,Consumer Cyclical
+RNO.PA,Renault,Consumer Cyclical
+SAF.PA,Safran,Industrials
+SAN.PA,Sanofi,Healthcare
+SGO.PA,Saint-Gobain,Industrials
+STLAP.PA,Stellantis,Consumer Cyclical
+STMPA.PA,STMicroelectronics,Technology
+SU.PA,Schneider Electric,Industrials
+TTE.PA,TotalEnergies,Energy
+URW.PA,Unibail-Rodamco-Westfield,Real Estate
+VIE.PA,Veolia,Industrials

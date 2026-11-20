@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ta-token" content="tok-test">
+<meta name="color-scheme" content="light dark">
+<title>Verifica contratto · TradingAgents</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/css/app.css">
+<style>
+  #out { font: 12.5px/1.5 var(--mono); white-space: pre-wrap; }
+  #out .fail { color: var(--bad); font-weight: 700; }
+  #out .pass { color: var(--ok); }
+  #summary { font-weight: 700; font-size: 16px; }
+  #sandbox, #charts-sandbox { width: 640px; max-width: 100%; }
+</style>
+</head>
+<body>
+<main style="max-width:1100px; margin:0 auto; padding:16px">
+  <h1>Verifica del contratto del front end (sezione 6.2)</h1>
+  <p class="small muted">Ogni riga è un controllo: PASS oppure FAIL con il motivo. La pagina usa un server finto dentro il browser (nessuna chiamata vera).</p>
+  <div id="summary">In corso…</div>
+  <div id="out"></div>
+  <h2>Area di prova</h2>
+  <div id="sandbox"></div>
+  <div id="charts-sandbox"></div>
+</main>
+<div class="toast-host" id="toast-host" aria-live="polite" role="status"></div>
+<script type="module" src="contract.js"></script>
+</body>
+</html>

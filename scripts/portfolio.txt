@@ -1,0 +1,17 @@
+# Portafoglio di backtest: un ticker per riga, '#' per i commenti.
+# Ticker nel formato Yahoo Finance (suffisso .MI per Milano, -USD per le crypto).
+# La seconda parola (facoltativa) e' il tipo di strumento: stock, etf o crypto.
+# Serve al valutatore per applicare le commissioni giuste (eToro: azioni 1 $ per
+# ordine, ETF 0, crypto 1%). Senza tag il titolo e' trattato come azione.
+# Titoli liquidi e ben coperti dalle news in inglese: e' li' che gli analisti
+# news e sentiment hanno piu' materiale.
+SPY   etf     # ETF S&P 500 (mercato USA ampio)
+MSFT  stock   # Tecnologia / software
+NVDA  stock   # Semiconduttori / AI
+JNJ   stock   # Salute
+JPM   stock   # Banche
+XOM   stock   # Energia
+PG    stock   # Beni di consumo di base
+ASML  stock   # Semiconduttori Europa (quotata Nasdaq, copertura news in inglese)
+GLD   etf     # ETF oro (diversificatore)
+TLT   etf     # ETF Treasury USA a lunga scadenza (obbligazionario)

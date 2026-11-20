@@ -22,11 +22,13 @@ def create_research_manager(llm):
         history = state["investment_debate_state"].get("history", "")
 
         investment_debate_state = state["investment_debate_state"]
+        position_context = state.get("position_context", "")
+        position_block = f"\n{position_context}\n" if position_context else ""
 
         prompt = f"""As the Research Manager and debate facilitator, your role is to critically evaluate this round of debate and deliver a clear, actionable investment plan for the trader.
 
 {instrument_context}
-
+{position_block}
 ---
 
 **Rating Scale** (use exactly one):

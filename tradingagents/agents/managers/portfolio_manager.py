@@ -39,11 +39,13 @@ def create_portfolio_manager(llm):
             if past_context
             else ""
         )
+        position_context = state.get("position_context", "")
+        position_block = f"\n{position_context}\n" if position_context else ""
 
         prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
 
 {instrument_context}
-
+{position_block}
 ---
 
 **Rating Scale** (use exactly one):

@@ -116,6 +116,10 @@ DEFAULT_CONFIG = _apply_env_overrides({
     "news_article_limit": 20,             # max articles per ticker (ticker-news)
     "global_news_article_limit": 10,      # max articles for global/macro news
     "global_news_lookback_days": 7,       # macro news lookback window
+    # Trading days after a decision over which the memory log measures its
+    # realised return and alpha before reflecting on it. Match it to how
+    # often you re-analyse a ticker (a fortnightly backtest uses 10).
+    "memory_holding_days": 5,
     # Search queries used by get_global_news for macro headlines. Extend or
     # replace to broaden geographic / sector coverage.
     "global_news_queries": [
@@ -159,6 +163,12 @@ DEFAULT_CONFIG = _apply_env_overrides({
         ".AX":  "^AXJO",       # Australia (ASX 200)
         ".SS":  "000001.SS",   # Shanghai (SSE Composite)
         ".SZ":  "399001.SZ",   # Shenzhen (SZSE Component)
+        ".MI":  "FTSEMIB.MI",  # Milan (FTSE MIB)
+        ".PA":  "^FCHI",       # Paris (CAC 40)
+        ".DE":  "^GDAXI",      # Frankfurt / Xetra (DAX)
+        ".AS":  "^AEX",        # Amsterdam (AEX)
+        ".MC":  "^IBEX",       # Madrid (IBEX 35)
+        ".SW":  "^SSMI",       # Zurich (SMI)
         "":     "SPY",         # default for US-listed tickers (no suffix)
     },
 })

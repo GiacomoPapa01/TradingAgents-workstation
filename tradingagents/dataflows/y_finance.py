@@ -13,6 +13,7 @@ from .stockstats_utils import (
     yf_retry,
 )
 from .symbol_utils import NoMarketDataError, normalize_symbol
+from .utils import is_live_date
 
 
 def get_YFin_data_online(
@@ -273,10 +274,21 @@ def get_stockstats_indicator(
 
 def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
-    curr_date: Annotated[str, "current date (not used for yfinance)"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
-    """Get company fundamentals overview from yfinance."""
+    """Get company fundamentals overview from yfinance.
+
+    yfinance's ``info`` endpoint only ever returns a *current* snapshot — there
+    is no point-in-time variant. On a historical ``curr_date`` every valuation,
+    trailing and moving-average field would therefore describe today's company
+    while the agent believes it is reading ``curr_date``, which is look-ahead
+    bias of the worst kind (a 2020 analysis quoting a 2026 market cap and a
+    2026 52-week high). Only the descriptive fields, which do not move with
+    price or earnings, survive such a run; the point-in-time financials come
+    from the statement helpers below, which are date-filtered.
+    """
     canonical = normalize_symbol(ticker)
+    live = is_live_date(curr_date)
     try:
         ticker_obj = yf.Ticker(canonical)
         info = yf_retry(lambda: ticker_obj.info)
@@ -284,10 +296,12 @@ def get_fundamentals(
         if not info:
             raise NoMarketDataError(ticker, canonical, "no fundamentals returned")
 
-        fields = [
+        static_fields = [
             ("Name", info.get("longName")),
             ("Sector", info.get("sector")),
             ("Industry", info.get("industry")),
+        ]
+        snapshot_fields = [
             ("Market Cap", info.get("marketCap")),
             ("PE Ratio (TTM)", info.get("trailingPE")),
             ("Forward PE", info.get("forwardPE")),
@@ -315,6 +329,8 @@ def get_fundamentals(
             ("Free Cash Flow", info.get("freeCashflow")),
         ]
 
+        fields = static_fields + snapshot_fields if live else static_fields
+
         lines = []
         for label, value in fields:
             if value is not None:
@@ -328,7 +344,19 @@ def get_fundamentals(
             raise NoMarketDataError(ticker, canonical, "no fundamental fields returned")
 
         header = f"# Company Fundamentals for {canonical}\n"
-        header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+        if live:
+            header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+        else:
+            # Say plainly what is missing and why, so the analyst reports the
+            # gap instead of inventing a valuation for the requested date.
+            header += (
+                f"# As-of date requested: {curr_date}\n"
+                "# Valuation, trailing and moving-average metrics are OMITTED: this\n"
+                "# vendor only serves a present-day snapshot, which would not be the\n"
+                "# company's state on the requested date. Use the date-filtered income\n"
+                "# statement, balance sheet and cash flow for point-in-time figures,\n"
+                "# and state that overview metrics were unavailable.\n\n"
+            )
 
         return header + "\n".join(lines)
 

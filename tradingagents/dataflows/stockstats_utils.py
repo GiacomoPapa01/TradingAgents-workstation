@@ -25,6 +25,12 @@ MAX_OHLCV_STALE_DAYS = 10
 # at all (weekend, holiday) cannot trigger a download on every call.
 OHLCV_CACHE_TTL_SECONDS = 900
 
+# Download start for runs whose requested date predates the rolling 5-year
+# window. One fixed floor (rather than a per-date offset) keeps a long backtest
+# to a single cache file per symbol, and Yahoo serves daily bars from well
+# before it for the instruments this framework covers.
+DEEP_HISTORY_START = "2010-01-01"
+
 
 def yf_retry(func, max_retries=3, base_delay=2.0):
     """Execute a yfinance call with exponential backoff on rate limits.
@@ -164,6 +170,16 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     # Cache uses a fixed window (5y to today) so one file per symbol.
     today_date = pd.Timestamp.today()
     start_date = today_date - pd.DateOffset(years=5)
+
+    # A backtest date older than that window would survive the download but not
+    # the curr_date filter below, leaving zero rows and a bare "no OHLCV data"
+    # (#1021's staleness guard fires on the empty frame). Such runs get a single
+    # deep-history window instead of one file per era, so a multi-year backtest
+    # sweeping many dates still shares one cache file per symbol. The indicator
+    # lookback needs roughly a year before the earliest date requested.
+    deep_history = curr_date_dt < start_date + pd.DateOffset(years=1)
+    if deep_history:
+        start_date = pd.Timestamp(DEEP_HISTORY_START)
     start_str = start_date.strftime("%Y-%m-%d")
     # yfinance ``end`` is EXCLUSIVE; request tomorrow so today's row is included
     # when curr_date is the current day (#986). Look-ahead is still prevented by

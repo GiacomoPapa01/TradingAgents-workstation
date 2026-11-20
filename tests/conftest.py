@@ -29,12 +29,34 @@ _API_KEY_ENV_VARS = (
 )
 
 
+# Importing ``tradingagents`` loads the developer's ``.env``, so without this
+# every test would run with real keys in the environment: one unmocked client
+# would then spend money, and one unmocked broker call would reach a real
+# account. Real keys are kept only when a developer asks for the live tests.
+_LIVE_TESTS = os.environ.get("TRADINGAGENTS_LIVE_TESTS") == "1"
+
+_BROKER_ENV_VARS = (
+    "ETORO_API_KEY",
+    "ETORO_USER_KEY",
+    "ETORO_ENV",
+    "ETORO_ALLOW_REAL_TRADING",
+    "ETORO_ALLOW_CFD",
+    "ETORO_MAX_ORDER_USD",
+    "ETORO_SIMULATE",
+)
+
+
 @pytest.fixture(autouse=True)
 def _dummy_api_keys(monkeypatch):
     for env_var in _API_KEY_ENV_VARS:
         # `or` not a .get default: an env var present but empty (e.g. a key left
         # blank in a .env copied from .env.example) must still get the placeholder.
-        monkeypatch.setenv(env_var, os.environ.get(env_var) or "placeholder")
+        real = os.environ.get(env_var) if _LIVE_TESTS else None
+        monkeypatch.setenv(env_var, real or "placeholder")
+    # Broker credentials never reach a test: the tests that need them pass
+    # their own fake environment explicitly.
+    for env_var in _BROKER_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
 
 
 @pytest.fixture(autouse=True)

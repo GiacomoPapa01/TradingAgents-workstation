@@ -1,0 +1,41 @@
+ticker,name,sector
+ADS.DE,Adidas,Apparel
+AIR.DE,Airbus,Aerospace & Defence
+ALV.DE,Allianz,Financial Services
+BAS.DE,BASF,Chemicals
+BAYN.DE,Bayer,Pharmaceuticals
+BEI.DE,Beiersdorf,Consumer Goods
+BMW.DE,BMW,Automotive
+BNR.DE,Brenntag,Distribution
+CBK.DE,Commerzbank,Financial Services
+CON.DE,Continental,Automotive
+DB1.DE,Deutsche Börse,Financial Services
+DBK.DE,Deutsche Bank,Financial Services
+DHL.DE,Deutsche Post,Logistics
+DTE.DE,Deutsche Telekom,Telecommunication
+DTG.DE,Daimler Truck,Automotive
+ENR.DE,Siemens Energy,Energy technology
+EOAN.DE,E.ON,Utilities
+FME.DE,Fresenius Medical Care,Healthcare
+FRE.DE,Fresenius,Healthcare
+G1A.DE,GEA Group,Mechanical Engineering
+G24.DE,Scout24,E-Commerce
+HEI.DE,Heidelberg Materials,Construction Materials
+HEN3.DE,Henkel,Consumer Goods
+HNR1.DE,Hannover Re,Insurance
+IFX.DE,Infineon Technologies,Technology
+MBG.DE,Mercedes-Benz Group,Automotive
+MRK.DE,Merck,Pharmaceuticals
+MTX.DE,MTU Aero Engines,Aerospace & Defence
+MUV2.DE,Munich Re,Financial Services
+PAH3.DE,Porsche SE,Automotive
+QIA.DE,Qiagen,Biotech
+RHM.DE,Rheinmetall,Aerospace & Defence
+RWE.DE,RWE,Utilities
+SAP.DE,SAP,Technology
+SHL.DE,Siemens Healthineers,Medical Equipment
+SIE.DE,Siemens,Industrials
+SY1.DE,Symrise,Chemicals
+VNA.DE,Vonovia,Real Estate
+VOW3.DE,Volkswagen Group,Automotive
+ZAL.DE,Zalando,E-Commerce

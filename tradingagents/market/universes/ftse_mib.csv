@@ -1,0 +1,41 @@
+ticker,name,sector
+A2A.MI,A2A,Utilities
+AMP.MI,Amplifon,Health Care
+AVIO.MI,Avio,Aerospace
+AZM.MI,Azimut,Financial Services
+BAMI.MI,Banco BPM,Banks
+BC.MI,Brunello Cucinelli,Consumer Products and Services
+BMED.MI,Banca Mediolanum,Financial Services
+BMPS.MI,Banca Monte dei Paschi di Siena,Banks
+BPE.MI,BPER Banca,Banks
+BZU.MI,Buzzi,Construction and Materials
+CPR.MI,Campari,"Food, Beverage and Tobacco"
+ENEL.MI,Enel,Utilities
+ENI.MI,Eni,Energy
+FBK.MI,FinecoBank,Banks
+FCT.MI,Fincantieri,Shipbuilding
+G.MI,Generali,Insurance
+HER.MI,Hera,Utilities
+IG.MI,Italgas,Utilities
+INW.MI,INWIT,Telecommunications
+ISP.MI,Intesa Sanpaolo,Banks
+IVG.MI,Iveco,Industrial Goods and Services
+LDO.MI,Leonardo,Industrial Goods and Services
+LTMC.MI,Lottomatica Group,Gambling
+MB.MI,Mediobanca,Banks
+MONC.MI,Moncler,Consumer Products and Services
+NEXI.MI,Nexi,Industrial Goods and Services
+PRY.MI,Prysmian,Industrial Goods and Services
+PST.MI,Poste italiane,Financial Services
+RACE.MI,Ferrari,Automobiles and Parts
+REC.MI,Recordati,Health Care
+SPM.MI,Saipem,Energy
+SRG.MI,Snam,Energy
+STLAM.MI,Stellantis,Automobiles and Parts
+STMMI.MI,STMicroelectronics,Technology
+TEN.MI,Tenaris,Energy
+TIT.MI,Telecom Italia,Telecommunications
+TPRO.MI,Technoprobe,Technology
+TRN.MI,Terna,Utilities
+UCG.MI,UniCredit,Banks
+UNI.MI,Unipol,Insurance

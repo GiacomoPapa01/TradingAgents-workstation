@@ -250,20 +250,26 @@ class TradingAgentsGraph:
 
     def _fetch_returns(
         self, ticker: str, trade_date: str, holding_days: int = 5,
-        benchmark: str = "SPY",
+        benchmark: str = "SPY", as_of: str | None = None,
     ) -> tuple[float | None, float | None, int | None]:
         """Fetch raw and alpha return for ticker over holding_days from trade_date.
 
         ``benchmark`` is the index used as the alpha baseline (resolved by the
-        caller via ``_resolve_benchmark``). Returns ``(raw_return, alpha_return,
-        actual_holding_days)`` or ``(None, None, None)`` if price data is
-        unavailable (too recent, delisted, or network error).
+        caller via ``_resolve_benchmark``). ``as_of`` caps the price window at
+        the date of the run that resolves the entry, so a historical replay
+        never reflects on closes it could not have seen. Returns
+        ``(raw_return, alpha_return, actual_holding_days)`` or
+        ``(None, None, None)`` if price data is unavailable (too recent,
+        delisted, or network error).
         """
         from tradingagents.dataflows.symbol_utils import normalize_symbol
 
         try:
             start = datetime.strptime(trade_date, "%Y-%m-%d")
-            end = start + timedelta(days=holding_days + 7)  # buffer for weekends/holidays
+            # Trading days to calendar days, plus a buffer for holidays.
+            end = start + timedelta(days=holding_days * 2 + 7)
+            if as_of:
+                end = min(end, datetime.strptime(as_of, "%Y-%m-%d") + timedelta(days=1))
             end_str = end.strftime("%Y-%m-%d")
 
             # Normalize so the realized-return lookup hits the same instrument
@@ -293,12 +299,15 @@ class TradingAgentsGraph:
             )
             return None, None, None
 
-    def _resolve_pending_entries(self, ticker: str) -> None:
+    def _resolve_pending_entries(self, ticker: str, as_of: str | None = None) -> None:
         """Resolve pending log entries for ticker at the start of a new run.
 
-        Fetches returns for each same-ticker pending entry, generates reflections,
-        then writes all updates in a single atomic batch write to avoid redundant I/O.
-        Skips entries whose price data is not yet available (too recent or delisted).
+        Fetches returns for each same-ticker pending entry over
+        ``memory_holding_days`` trading days (config, default 5), generates
+        reflections, then writes all updates in a single atomic batch write to
+        avoid redundant I/O. Skips entries whose price data is not yet
+        available (too recent or delisted). ``as_of`` is the date of the run
+        doing the resolving; prices after it are never consulted.
 
         Trade-off: only same-ticker entries are resolved per run.  Entries for
         other tickers accumulate until that ticker is run again.
@@ -308,10 +317,13 @@ class TradingAgentsGraph:
             return
 
         benchmark = self._resolve_benchmark(ticker)
+        config = getattr(self, "config", None) or {}
+        holding_days = int(config.get("memory_holding_days") or 5)
         updates = []
         for entry in pending:
             raw, alpha, days = self._fetch_returns(
-                ticker, entry["date"], benchmark=benchmark,
+                ticker, entry["date"], holding_days=holding_days, benchmark=benchmark,
+                as_of=as_of,
             )
             if raw is None:
                 continue  # price not available yet — try again next run
@@ -359,20 +371,32 @@ class TradingAgentsGraph:
             f"asset={asset_type}",
         ])
 
-    def propagate(self, company_name, trade_date, asset_type: str = "stock"):
+    def propagate(
+        self, company_name, trade_date, asset_type: str = "stock",
+        position_context: str = "", on_chunk=None,
+    ):
         """Run the trading agents graph for a company on a specific date.
 
         ``asset_type`` selects between the stock pipeline (default) and the
         crypto pipeline (``"crypto"``) shipped in #567 — the CLI auto-detects
-        from the ticker; programmatic callers pass it explicitly. When
+        from the ticker; programmatic callers pass it explicitly.
+        ``position_context`` is prompt text describing what the caller's
+        portfolio holds in this ticker and how ratings execute (see
+        ``tradingagents.backtest.position_context``); the Research Manager,
+        Trader and Portfolio Manager read it, so Hold and Underweight mean
+        something concrete instead of an imagined book. ``on_chunk``, when
+        given, is called with the full graph state after every node (the
+        graph streams in ``values`` mode), so a caller can show progress and
+        partial reports while the run is still going. When
         ``checkpoint_enabled`` is set in config, the graph is recompiled with
         a per-ticker SqliteSaver so a crashed run can resume from the last
         successful node on a subsequent invocation with the same ticker+date.
         """
         self.ticker = company_name
 
-        # Resolve any pending memory-log entries for this ticker before the pipeline runs.
-        self._resolve_pending_entries(company_name)
+        # Resolve any pending memory-log entries for this ticker before the
+        # pipeline runs, looking at no price beyond this run's date.
+        self._resolve_pending_entries(company_name, as_of=str(trade_date))
 
         # Recompile with a checkpointer if the user opted in.
         if self.config.get("checkpoint_enabled"):
@@ -394,7 +418,10 @@ class TradingAgentsGraph:
                 logger.info("Starting fresh for %s on %s", company_name, trade_date)
 
         try:
-            return self._run_graph(company_name, trade_date, asset_type=asset_type)
+            return self._run_graph(
+                company_name, trade_date, asset_type=asset_type,
+                position_context=position_context, on_chunk=on_chunk,
+            )
         finally:
             if self._checkpointer_ctx is not None:
                 self._checkpointer_ctx.__exit__(None, None, None)
@@ -416,7 +443,10 @@ class TradingAgentsGraph:
             )
         return write_report_tree(final_state, ticker, save_path)
 
-    def _run_graph(self, company_name, trade_date, asset_type: str = "stock"):
+    def _run_graph(
+        self, company_name, trade_date, asset_type: str = "stock",
+        position_context: str = "", on_chunk=None,
+    ):
         """Execute the graph and write the resulting state to disk and memory log."""
         # Initialize state — inject memory log context for PM and the
         # deterministically resolved instrument identity for all agents.
@@ -428,6 +458,7 @@ class TradingAgentsGraph:
             asset_type=asset_type,
             past_context=past_context,
             instrument_context=instrument_context,
+            position_context=position_context,
         )
         args = self.propagator.get_graph_args()
 
@@ -437,17 +468,19 @@ class TradingAgentsGraph:
             tid = thread_id(company_name, str(trade_date), self._run_signature(asset_type))
             args.setdefault("config", {}).setdefault("configurable", {})["thread_id"] = tid
 
-        if self.debug:
+        if self.debug or on_chunk is not None:
             trace = []
             last_printed = None
             for chunk in self.graph.stream(init_agent_state, **args):
+                if on_chunk is not None:
+                    on_chunk(chunk)
                 if chunk["messages"]:
                     msg = chunk["messages"][-1]
                     # Nodes after the trader don't append to messages, so the
                     # same trailing message repeats across chunks. Print it only
                     # when it changes (#1027); the trace/state merge is unchanged.
                     signature = (type(msg).__name__, getattr(msg, "content", None))
-                    if signature != last_printed:
+                    if self.debug and signature != last_printed:
                         msg.pretty_print()
                         last_printed = signature
                     trace.append(chunk)

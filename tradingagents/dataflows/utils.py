@@ -52,6 +52,29 @@ def get_current_date():
     return date.today().strftime("%Y-%m-%d")
 
 
+def is_live_date(curr_date, tolerance_days: int = 1) -> bool:
+    """Whether ``curr_date`` is close enough to today to count as a live run.
+
+    Several vendor endpoints only ever return a *current* snapshot: the
+    yfinance ``info`` overview, StockTwits, Reddit. Feeding those to an agent
+    that was told "today is 2020-06-30" is look-ahead bias — the agent reasons
+    about the past using figures from the present. Callers use this to decide
+    whether such a source may be consulted at all, mirroring the live-window
+    convention already used for undated news articles in
+    ``yfinance_news._in_news_window``.
+
+    A missing date means "no date was pinned", which only happens on live
+    invocations, so it counts as live.
+    """
+    if not curr_date:
+        return True
+    try:
+        as_of = pd.Timestamp(curr_date).date()
+    except (ValueError, TypeError):
+        return True
+    return as_of >= date.today() - timedelta(days=tolerance_days)
+
+
 def decorate_all_methods(decorator):
     def class_decorator(cls):
         for attr_name, attr_value in cls.__dict__.items():

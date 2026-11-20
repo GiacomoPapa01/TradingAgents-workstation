@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Prova dei grafici</title>
+<script>
+  // ?theme=dark or ?theme=light forces the theme before anything is drawn.
+  (function () {
+    var t = new URLSearchParams(location.search).get("theme");
+    if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<style>
+  /* Only the page chrome is defined here; the charts read their own tokens
+     (series, up/down, grid...) and fall back to built-in values without app.css. */
+  :root {
+    color-scheme: light;
+    --bg: #f4f5f7; --surface: #ffffff; --surface-2: #f0f2f5; --border: #e1e4e9;
+    --text: #1b1f27; --text-2: #4a5160; --muted: #646c7b; --accent: #2a66cf; --accent-soft: #e6eefc;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #111318; --surface: #1a1d24; --surface-2: #22262f; --border: #2c313b;
+      --text: #e8eaef; --text-2: #b4bac6; --muted: #8f97a7; --accent: #6c9cf0; --accent-soft: #1f2a40;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111318; --surface: #1a1d24; --surface-2: #22262f; --border: #2c313b;
+    --text: #e8eaef; --text-2: #b4bac6; --muted: #8f97a7; --accent: #6c9cf0; --accent-soft: #1f2a40;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+  body { font-size: 14px; line-height: 1.5; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0; }
+  p { margin: 4px 0 0; }
+  .lead { color: var(--text-2); max-width: 70ch; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .meta strong { color: var(--text); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+  .wide { grid-column: 1 / -1; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 16px; min-width: 0; }
+  .card header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 10px; }
+  .card .sub { color: var(--text-2); font-size: 13px; margin: 2px 0 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .seg button, .btn { font: inherit; font-size: 12px; padding: 5px 10px; min-height: 28px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+  .btn { border: 1px solid var(--border); border-radius: 7px; }
+  .btn:hover, .seg button:hover { background: var(--surface-2); color: var(--text); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .tile { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .tile .lab { color: var(--text-2); font-size: 12px; }
+  .tile .val { font-size: 20px; font-weight: 650; margin: 2px 0 4px; }
+  .tile .val small { font-size: 12px; font-weight: 500; color: var(--text-2); margin-left: 4px; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  @media (max-width: 860px) {
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Prova dei grafici</h1>
+  <p class="lead">Ogni tipo di grafico della libreria con dati realistici. Rotella del mouse: ingrandisci attorno al puntatore.
+    Trascina: sposta il periodo. Doppio clic: torna alla vista iniziale. Con il grafico selezionato: frecce per spostarti,
+    + e − per ingrandire, Maiusc + frecce per leggere i valori giorno per giorno.</p>
+  <p class="meta" id="source">Caricamento dei dati…</p>
+  <p class="meta" id="perf">Misura del tempo di disegno in corso…</p>
+
+  <div class="grid">
+    <section class="card wide" aria-labelledby="h-main">
+      <header>
+        <div>
+          <h2 id="h-main">Storico completo: candele, medie, bande, volume e RSI</h2>
+          <p class="sub" id="main-sub">Serie sintetica di 16.000 sedute (circa 63 anni), generata con un seme fisso.</p>
+        </div>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Scala dei prezzi">
+            <button type="button" data-scale="linear" aria-pressed="false">Lineare</button>
+            <button type="button" data-scale="log" aria-pressed="true">Logaritmica</button>
+          </div>
+          <div class="seg" role="group" aria-label="Valori mostrati">
+            <button type="button" data-mode="price" aria-pressed="true">Prezzo</button>
+            <button type="button" data-mode="percent" aria-pressed="false">Variazione %</button>
+          </div>
+          <button type="button" class="btn" id="png">Scarica PNG</button>
+          <div class="seg" role="group" aria-label="Tema">
+            <button type="button" data-theme-btn="" aria-pressed="true">Sistema</button>
+            <button type="button" data-theme-btn="light" aria-pressed="false">Chiaro</button>
+            <button type="button" data-theme-btn="dark" aria-pressed="false">Scuro</button>
+          </div>
+        </div>
+      </header>
+      <div id="c-main"></div>
+      <p class="note" id="main-range">Periodo visibile: –</p>
+    </section>
+
+    <section class="card wide" aria-labelledby="h-real">
+      <header>
+        <div>
+          <h2 id="h-real">Un anno di prezzi</h2>
+          <p class="sub" id="real-sub">Dati reali dal disco quando il server li offre, altrimenti l'ultimo anno della serie sintetica.</p>
+        </div>
+      </header>
+      <div id="c-real"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="h-tiles">
+      <header><div><h2 id="h-tiles">Indicatori in breve con andamento</h2></div></header>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-line">
+      <header><div><h2 id="h-line">Portafoglio contro indice di riferimento</h2>
+        <p class="sub">10.000 € investiti dieci anni fa, senza versamenti successivi.</p></div></header>
+      <div id="c-line"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-dd">
+      <header><div><h2 id="h-dd">Distanza dal massimo precedente</h2>
+        <p class="sub">Quanto il portafoglio era sotto il suo punto più alto, giorno per giorno.</p></div></header>
+      <div id="c-dd"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-years">
+      <header><div><h2 id="h-years">Rendimento per anno solare</h2>
+        <p class="sub">Barre sotto lo zero: anni chiusi in perdita.</p></div></header>
+      <div id="c-years"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-stack">
+      <header><div><h2 id="h-stack">Contributo di ogni parte al rendimento</h2>
+        <p class="sub">Barre impilate: le parti positive salgono, quelle negative scendono.</p></div></header>
+      <div id="c-stack"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-hbars">
+      <header><div><h2 id="h-hbars">Rendimento annuo medio, ultimi 5 anni</h2>
+        <p class="sub">Barre orizzontali con valore e segno.</p></div></header>
+      <div id="c-hbars"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-alloc">
+      <header><div><h2 id="h-alloc">Composizione del portafoglio</h2>
+        <p class="sub">Peso di ogni strumento sul totale.</p></div></header>
+      <div id="c-alloc"></div>
+      <h2 style="margin-top:18px">Chi ha guadagnato e chi ha perso quest'anno</h2>
+      <div id="c-contrib" style="margin-top:8px"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="h-scatter">
+      <header><div><h2 id="h-scatter">Rischio e rendimento: portafogli casuali e frontiera efficiente</h2>
+        <p class="sub">Ogni punto è un mix possibile. La linea è il miglior rendimento storico per ogni livello di rischio.</p></div></header>
+      <div id="c-scatter"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-corr">
+      <header><div><h2 id="h-corr">Correlazioni tra strumenti</h2>
+        <p class="sub">Da −1 (si muovono in direzioni opposte) a +1 (si muovono insieme).</p></div></header>
+      <div id="c-corr"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-hist">
+      <header><div><h2 id="h-hist">Distribuzione dei rendimenti giornalieri</h2>
+        <p class="sub">Ultimi 10 anni, confrontati con una curva normale della stessa media e volatilità.</p></div></header>
+      <div id="c-hist"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="h-months">
+      <header><div><h2 id="h-months">Rendimento mese per mese</h2>
+        <p class="sub">Rosso: mesi in perdita; blu: mesi in guadagno. Il numero porta sempre il segno.</p></div></header>
+      <div id="c-months"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="h-fan">
+      <header><div><h2 id="h-fan">Proiezione a 20 anni (simulazione Monte Carlo)</h2>
+        <p class="sub">Stima, non previsione: 20.000 € iniziali più 300 € al mese, rendimento medio 5% e volatilità 14% l'anno.</p></div></header>
+      <div id="c-fan"></div>
+    </section>
+  </div>
+</main>
+<script type="module" src="charts-demo.js"></script>
+</body>
+</html>

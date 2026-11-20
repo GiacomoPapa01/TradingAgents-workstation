@@ -1,0 +1,83 @@
+[
+  {
+    "key": "etf_core",
+    "label": "ETF principali",
+    "description": "ETF americani e UCITS europei più usati da un investitore italiano, scelti a mano.",
+    "file": "etf_core.csv",
+    "count": 60,
+    "as_of": "2026-11-12",
+    "source": "https://finance.yahoo.com/markets/etfs/"
+  },
+  {
+    "key": "ftse_mib",
+    "label": "FTSE MIB",
+    "description": "Le 40 maggiori società quotate a Piazza Affari.",
+    "file": "ftse_mib.csv",
+    "count": 40,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/FTSE_MIB"
+  },
+  {
+    "key": "dax",
+    "label": "DAX 40",
+    "description": "Le 40 maggiori società quotate alla Borsa di Francoforte.",
+    "file": "dax.csv",
+    "count": 40,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/DAX"
+  },
+  {
+    "key": "cac40",
+    "label": "CAC 40",
+    "description": "Le 40 maggiori società quotate a Parigi.",
+    "file": "cac40.csv",
+    "count": 40,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/CAC_40"
+  },
+  {
+    "key": "eurostoxx50",
+    "label": "EURO STOXX 50",
+    "description": "Le 50 principali società dell'area euro.",
+    "file": "eurostoxx50.csv",
+    "count": 50,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/EURO_STOXX_50"
+  },
+  {
+    "key": "dow30",
+    "label": "Dow Jones 30",
+    "description": "Le 30 società industriali statunitensi dell'indice Dow Jones.",
+    "file": "dow30.csv",
+    "count": 30,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/Dow_Jones_Industrial_Average"
+  },
+  {
+    "key": "nasdaq100",
+    "label": "Nasdaq-100",
+    "description": "Le 100 maggiori società non finanziarie quotate al Nasdaq.",
+    "file": "nasdaq100.csv",
+    "count": 101,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/Nasdaq-100"
+  },
+  {
+    "key": "sp500",
+    "label": "S&P 500",
+    "description": "Le circa 500 maggiori società quotate negli Stati Uniti.",
+    "file": "sp500.csv",
+    "count": 503,
+    "as_of": "2026-11-12",
+    "source": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+  },
+  {
+    "key": "crypto",
+    "label": "Criptovalute",
+    "description": "Le principali criptovalute quotate in dollari su Yahoo Finance.",
+    "file": "crypto.csv",
+    "count": 15,
+    "as_of": "2026-11-12",
+    "source": "https://finance.yahoo.com/markets/crypto/all/"
+  }
+]

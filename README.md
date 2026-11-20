@@ -176,6 +176,7 @@ TradingAgents works with any market Yahoo Finance covers, using the exchange-suf
 - US: `AAPL`, `SPY`
 - Hong Kong: `0700.HK` · Tokyo: `7203.T` · London: `AZN.L`
 - India: `RELIANCE.NS`, `.BO` · Canada: `.TO` · Australia: `.AX`
+- Europe: Milan `ENI.MI` · Paris `.PA` · Frankfurt `.DE` · Amsterdam `.AS` · Madrid `.MC` · Zurich `.SW`
 - China A-shares: Shanghai `.SS`, Shenzhen `.SZ` (e.g. `600519.SS` for Kweichow Moutai)
 - Crypto: `BTC-USD`, `ETH-USD`
 
@@ -260,6 +261,52 @@ config["checkpoint_enabled"] = True
 ta = TradingAgentsGraph(config=config)
 _, decision = ta.propagate("NVDA", "2026-01-15")
 ```
+
+## Backtesting
+
+`scripts/backtest.py` runs the graph over a portfolio x dates grid and scores the decisions against prices.
+
+```bash
+python scripts/backtest.py run --start 2026-07-01 --end 2026-10-24 --every 10B     --portfolio scripts/portfolio.txt --out backtests/pilot
+python scripts/backtest.py evaluate --out backtests/pilot
+```
+
+`run` walks the dates in chronological order (so the memory log only ever sees the past), appends every decision to `backtests/pilot/decisions.csv` as it lands, and resumes from there if interrupted. It keeps its own memory log and result logs under the output directory, so a backtest never pollutes live runs. Add `--dry-run` to see the grid size first.
+
+Every sleeve starts at `--initial-position` (default 0.5, half invested) and each analysis is told what the portfolio currently holds in that ticker and how ratings execute: Buy 100%, Overweight 75%, Hold keeps the current weight, Underweight 25%, Sell 0% of the sleeve. The weight is updated after every decision and the settings are written to `run.json`, so `evaluate` scores the run under the very rule the agents were told. Without this the Portfolio Manager reasons about an imagined book ("trim to half weight") that the scorer cannot see. `--memory-days` (default 10) sets how many trading days the memory log waits before measuring a decision; match it to `--every`. `--legacy` restores the old behaviour (agents told nothing, all-or-nothing scoring from an all-cash and an all-invested start).
+
+`evaluate` turns the ratings into a target weight per ticker, executed at the close of the first trading day after the decision; between decisions the weight drifts with the price. The capital (`--capital`, default 1400 USD) is split equally once and never rebalanced; every order pays broker fees on the traded notional, modelled on eToro for an EU resident by default (stocks $1 per side, ETFs free, crypto 1% per side, a small market spread, 0.75% EUR/USD conversion, $5 withdrawal; override any of them or pass `--no-fees`). Tag ETFs in the portfolio file (`SPY etf`) so they get the ETF schedule. The LLM spend recorded by `run` is charged against the strategy, and the result is compared with buy-and-hold on the same tickers. `scripts/backtest_report.py` renders the whole run as one HTML page: equity curves, per-ticker bars, the rating matrix and every decision with the agents' texts.
+
+Two caveats for historical dates: Yahoo only serves recent news and StockTwits/Reddit only serve current messages, so on past dates the news and sentiment analysts work with little or no data; and a model may have been trained on the period you test, so prefer dates after its training cutoff.
+
+## Dashboard
+
+`scripts/dashboard.py` serves a local investment workstation (standard library only, no extra dependencies). Everything below runs on free Yahoo Finance data stored on your disk and **never calls a language model**:
+
+| Page | What it does |
+|---|---|
+| Titolo | Quantitative snapshot of one ticker (see below) |
+| Grafici | Full-history candles or line, log scale, total return, drawdown pane, 20+ indicators, comparison in percent, dividend/split/earnings markers, CSV export |
+| Azienda | Company report: five pillars, financial health (Piotroski, Altman, Beneish), statements with growth, valuation against its own history, editable DCF with sensitivity grid, dividends, fund look-through, events; markdown download |
+| Portafoglio | Back-test any mix (rebalancing, monthly contributions, fees, taxes, currency, benchmark, stress periods, exposures, correlations), six optimisers with an out-of-sample walk-forward, an exhaustive search of combinations judged on unseen data, Monte Carlo projections |
+| Strategie | Eleven rule-based strategies against buy-and-hold with costs, trades on the price chart, and a parameter sweep judged on a hold-out period |
+| Screener | Ranks a universe (FTSE MIB, DAX, S&P 500, ... or your own lists) on 26 value, quality, growth, momentum, risk and dividend factors |
+| Dati | Downloads and refreshes data, manages watchlists, shows what is on disk |
+| Consulente | Rule-based advisor on your profile: portfolio review with prioritised actions, a pre-trade check with a suggested amount, rebalancing and contribution plans with fees and taxes, a decision journal scored against the benchmark |
+| eToro | Optional connection through the official eToro public API: positions, market buy and close orders that always need a preview and an explicit confirmation (typed word on the real account, real trading off unless `ETORO_ALLOW_REAL_TRADING=1`), an audit log. See [docs/ETORO_API.md](docs/ETORO_API.md) |
+
+The Italian user guide is [docs/GUIDA.md](docs/GUIDA.md); the layers and rules of the code are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+On the Titolo page you type a ticker and get, for free and at once, a quantitative snapshot: price and one-year chart with the 50- and 200-day averages, returns over five horizons, 52-week range, RSI, MACD, volatility, drawdown and ATR, valuation, profitability, balance sheet, dividend, analyst targets, the next earnings date, and a list of rule-of-thumb checks (trend, momentum, valuation, debt, event risk, ...) with the reasoning spelled out. A position-sizing box turns your capital and a maximum weight into a quantity, the round-trip fees and the loss a two-ATR stop would cost.
+
+```bash
+python scripts/dashboard.py                      # http://127.0.0.1:8765, opens the browser
+python scripts/dashboard.py --port 9000 --no-browser --language English
+```
+
+From the same page you can run the full agent pipeline on the ticker. The cost and duration of each profile are shown before you press the button (with Anthropic: about $0.20 and five minutes for Haiku analysts plus Opus managers, about $0.05 and five minutes for Haiku everywhere). Tell the page what you hold (quantity, average cost, a free-text note on horizon and constraints) and the Research Manager, Trader and Portfolio Manager receive it, so Hold means "keep" when you own the stock and "do not buy now" when you do not. Progress is shown stage by stage and every report lands as soon as its agent finishes; the result is the five-tier rating with its summary, thesis, target and horizon, plus every agent's text and a markdown download.
+
+Analyses are archived under `~/.tradingagents/dashboard` (change it with `--data-dir`) with the price at the time, and they share one memory log: the next analysis of the same ticker is told what the agents said before and, after `--memory-days` trading days (default 10), how that call played out against the benchmark. The history table on the page shows each past rating, the price then, the move since and that realised outcome. Reports are written in Italian by default; the rating itself stays in English. The dashboard is a research tool, not advice: in the 2026 backtests the agents did not beat buy-and-hold.
 
 ## Reproducibility
 

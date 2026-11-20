@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ta-token" content="{{TA_TOKEN}}">
+<meta name="color-scheme" content="light dark">
+<title>TradingAgents</title>
+<link rel="icon" href="data:,">
+<script>
+  // Apply the remembered theme before the first paint (no flash of the wrong theme).
+  try {
+    var saved = localStorage.getItem("ta-theme");
+    if (saved === "light" || saved === "dark") document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) { /* storage blocked: follow the system setting */ }
+</script>
+<link rel="stylesheet" href="/static/css/app.css">
+<script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#view">Vai al contenuto</a>
+<header class="app-header">
+  <div class="app-header-inner">
+    <a class="brand" href="#/titolo" aria-label="TradingAgents, pagina iniziale">
+      <span class="brand-mark" aria-hidden="true">TA</span>
+      <span>TradingAgents <span class="brand-sub">workstation</span></span>
+    </a>
+    <div class="header-search" id="header-search">
+      <form class="ticker-input" id="search-fallback" action="#" autocomplete="off" role="search">
+        <label class="sr-only" for="search-input">Cerca un ticker</label>
+        <input type="text" id="search-input" placeholder="Ticker o nome: NVDA, SPY, ENI.MI, BTC-USD" spellcheck="false">
+      </form>
+    </div>
+    <div class="header-tools">
+      <a class="env-badge hidden" id="env-badge" href="#/etoro"></a>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Cambia tema chiaro o scuro" title="Tema chiaro o scuro">◐</button>
+    </div>
+  </div>
+  <nav class="nav" aria-label="Pagine">
+    <ul id="nav-list">
+      <li><a href="#/titolo" data-page="titolo">Titolo</a></li>
+      <li><a href="#/grafici" data-page="grafici">Grafici</a></li>
+      <li><a href="#/azienda" data-page="azienda">Azienda</a></li>
+      <li><a href="#/portafoglio" data-page="portafoglio">Portafoglio</a></li>
+      <li><a href="#/strategie" data-page="strategie">Strategie</a></li>
+      <li><a href="#/screener" data-page="screener">Screener</a></li>
+      <li><a href="#/dati" data-page="dati">Dati</a></li>
+      <li><a href="#/consulente" data-page="consulente">Consulente</a></li>
+      <li><a href="#/etoro" data-page="etoro">eToro</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="view" tabindex="-1">
+  <div class="skeleton" aria-label="Caricamento">
+    <div class="sk title"></div>
+    <div class="sk"></div>
+    <div class="sk block"></div>
+  </div>
+  <noscript><p>Questa pagina ha bisogno di JavaScript attivo nel browser.</p></noscript>
+</main>
+
+<footer class="app-footer">
+  <p>Dati di mercato da Yahoo Finance tramite yfinance, con ritardo e senza garanzia di correttezza.
+     Analisi, simulazioni e proiezioni sono stime basate sul passato e su ipotesi dichiarate: non prevedono il futuro.</p>
+  <p>Nessuna consulenza finanziaria: decidi tu, con il tuo orizzonte, il tuo rischio e i costi reali del tuo intermediario.</p>
+</footer>
+<div class="toast-host" id="toast-host" aria-live="polite" role="status"></div>
+</body>
+</html>

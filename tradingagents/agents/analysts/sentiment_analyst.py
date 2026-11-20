@@ -42,6 +42,7 @@ from tradingagents.agents.utils.structured import (
 )
 from tradingagents.dataflows.reddit import fetch_reddit_posts
 from tradingagents.dataflows.stocktwits import fetch_stocktwits_messages
+from tradingagents.dataflows.utils import is_live_date
 
 
 def _seven_days_back(trade_date: str) -> str:
@@ -68,8 +69,21 @@ def create_sentiment_analyst(llm):
         # returns a string (no exceptions surface from here), so the LLM
         # always sees something — either real data or a clear placeholder.
         news_block = get_news.func(ticker, start_date, end_date)
-        stocktwits_block = fetch_stocktwits_messages(ticker, limit=30)
-        reddit_block = fetch_reddit_posts(ticker)
+
+        # StockTwits and Reddit have no historical query: both endpoints answer
+        # with the *latest* messages whatever date we are analyzing. On a
+        # backtest date that is future information wearing a past date's label,
+        # so the sources are skipped rather than silently misattributed. News is
+        # exempt — it is filtered to the window by the fetcher itself.
+        if is_live_date(end_date):
+            stocktwits_block = fetch_stocktwits_messages(ticker, limit=30)
+            reddit_block = fetch_reddit_posts(ticker)
+        else:
+            skipped = (
+                f"<skipped for the historical date {end_date}: this source only "
+                "serves present-day messages, which would be look-ahead bias>"
+            )
+            stocktwits_block = reddit_block = skipped
 
         system_message = _build_system_message(
             ticker=ticker,

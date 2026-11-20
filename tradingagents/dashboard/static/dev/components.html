@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ta-token" content="{{TA_TOKEN}}">
+<meta name="color-scheme" content="light dark">
+<title>Componenti · TradingAgents</title>
+<link rel="icon" href="data:,">
+<script>
+  try {
+    var saved = localStorage.getItem("ta-theme");
+    if (saved === "light" || saved === "dark") document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) { /* follow the system setting */ }
+</script>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="app-header-inner">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">TA</span><span>TradingAgents <span class="brand-sub">componenti</span></span></a>
+    <div class="header-tools">
+      <span class="env-badge demo">eToro DEMO</span>
+      <span class="env-badge real">eToro REALE</span>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Cambia tema">◐</button>
+    </div>
+  </div>
+</header>
+<main id="gallery" style="max-width:1280px; margin:0 auto; padding:16px 16px 40px">
+  <p class="muted">Caricamento della galleria…</p>
+</main>
+<div class="toast-host" id="toast-host" aria-live="polite" role="status"></div>
+<script type="module">
+import * as ui from "/static/js/ui.js";
+import * as fmt from "/static/js/fmt.js";
+import { glossary, terms } from "/static/js/glossary.js";
+
+const { h } = ui;
+const root = document.getElementById("gallery");
+
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  const el = document.documentElement;
+  const isDark = el.getAttribute("data-theme") === "dark" ||
+    (!el.hasAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+  const next = isDark ? "light" : "dark";
+  el.setAttribute("data-theme", next);
+  try { localStorage.setItem("ta-theme", next); } catch { /* ignore */ }
+});
+
+function section(name, ...children) {
+  return h("section", { class: "gallery-section" }, h("h2", null, name), ...children);
+}
+function label(text) { return h("div", { class: "gallery-label" }, text); }
+
+// ---- tokens
+const tokenNames = ["--bg", "--surface", "--surface-2", "--border", "--text", "--text-2", "--muted", "--accent", "--accent-soft",
+  "--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8", "--up", "--down",
+  "--ok", "--warn", "--bad", "--na", "--ok-bg", "--warn-bg", "--bad-bg", "--na-bg",
+  "--grid", "--axis", "--crosshair", "--seq-1", "--seq-2", "--seq-3", "--seq-4", "--seq-5", "--div-neg", "--div-mid", "--div-pos"];
+const swatches = h("div", { class: "swatches" }, tokenNames.map((n) =>
+  h("div", { class: "swatch" }, h("div", { style: { background: `var(${n})` } }), h("span", null, n))));
+
+// ---- fmt
+const fmtRows = [
+  ["fmt.pct(0.0512)", fmt.pct(0.0512)],
+  ["fmt.pct(0.0512, {signed: true, digits: 2})", fmt.pct(0.0512, { signed: true, digits: 2 })],
+  ["fmt.pct(-0.3115, {signed: true})", fmt.pct(-0.3115, { signed: true })],
+  ["fmt.num(1234.567, 2)", fmt.num(1234.567, 2)],
+  ["fmt.int(6996.4)", fmt.int(6996.4)],
+  ["fmt.money(164.79, 'USD')", fmt.money(164.79, "USD")],
+  ["fmt.money(71644.42, 'USD')", fmt.money(71644.42, "USD")],
+  ["fmt.money(0.4321, 'EUR')", fmt.money(0.4321, "EUR")],
+  ["fmt.money(3.215, 'GBP')", fmt.money(3.215, "GBP")],
+  ["fmt.big(4.0e12, 'USD')", fmt.big(4.0e12, "USD")],
+  ["fmt.big(796865200128, 'USD')", fmt.big(796865200128, "USD")],
+  ["fmt.big(41.8e9, 'EUR')", fmt.big(41.8e9, "EUR")],
+  ["fmt.big(605e6)", fmt.big(605e6)],
+  ["fmt.ratio(0.17)", fmt.ratio(0.17)],
+  ["fmt.date('2026-11-12')", fmt.date("2026-11-12")],
+  ["fmt.dateTime('2026-11-12T09:05:00')", fmt.dateTime("2026-11-12T09:05:00")],
+  ["fmt.monthYear('2026-03-31')", fmt.monthYear("2026-03-31")],
+  ["fmt.tone(-0.05)", JSON.stringify(fmt.tone(-0.05))],
+  ["fmt.tone(0.02)", JSON.stringify(fmt.tone(0.02))],
+  ["fmt.delta(-0.051)", fmt.delta(-0.051)],
+  ["fmt.seconds(312)", fmt.seconds(312)],
+  ["fmt.usd(0.2)", fmt.usd(0.2)],
+  ["fmt.parseNumber('1.234,5')", String(fmt.parseNumber("1.234,5"))],
+  ["fmt.pct(null)", fmt.pct(null)],
+  ["fmt.money(NaN, 'USD')", fmt.money(NaN, "USD")],
+];
+
+// ---- table data
+const rows = [
+  { ticker: "NVDA", name: "NVIDIA Corporation", price: 164.79, cur: "USD", ret: -0.148, vol: 0.473, pe: 20.8 },
+  { ticker: "SPY", name: "State Street SPDR S&P 500 ETF Trust", price: 758.24, cur: "USD", ret: 0.1215, vol: 0.19, pe: 24.1 },
+  { ticker: "ENI.MI", name: "Eni S.p.A.", price: 15.42, cur: "EUR", ret: 0.083, vol: 0.21, pe: 9.7 },
+  { ticker: "BTC-USD", name: "Bitcoin USD", price: 71644.42, cur: "USD", ret: -0.2953, vol: 0.364, pe: null },
+  { ticker: "VWCE.DE", name: "Vanguard FTSE All-World UCITS ETF", price: 138.6, cur: "EUR", ret: 0.097, vol: 0.155, pe: 19.9 },
+  { ticker: "LLOY.L", name: "Lloyds Banking Group plc", price: 0.98, cur: "GBP", ret: 0.41, vol: 0.27, pe: 11.2 },
+];
+const tbl = ui.table({
+  sort: { key: "ret", dir: "desc" },
+  maxHeight: 260,
+  label: "Esempio di tabella",
+  columns: [
+    { key: "ticker", label: "Ticker", render: (r) => h("b", null, r.ticker) },
+    { key: "name", label: "Nome" },
+    { key: "price", label: "Prezzo", num: true, format: (v, r) => fmt.money(v, r.cur) },
+    { key: "ret", label: "1 anno", num: true, term: "rendimento", format: (v) => fmt.pct(v, { signed: true }), tone: (v) => fmt.tone(v) },
+    { key: "vol", label: "Volatilità", num: true, term: "volatilita", format: (v) => fmt.pct(v) },
+    { key: "pe", label: "P/E", num: true, term: "pe", format: (v) => fmt.num(v, 1) },
+  ],
+  rows,
+  onRowClick: (r) => ui.toast(`Riga scelta: ${r.ticker}`),
+});
+
+// ---- tabs
+const tabsEl = ui.tabs([
+  { key: "a", label: "Rendimenti", render: (p) => p.appendChild(ui.stats([
+    { label: "CAGR", term: "cagr", value: fmt.pct(0.087, { signed: true }), tone: "up" },
+    { label: "Volatilità", term: "volatilita", value: fmt.pct(0.164) },
+    { label: "Ribasso massimo", term: "max_drawdown", value: fmt.pct(-0.338), tone: "down" },
+    { label: "Sharpe", term: "sharpe", value: fmt.num(0.62, 2) },
+  ])) },
+  { key: "b", label: "Rischio", render: () => ui.notice("info", "Seconda scheda: si disegna solo quando la apri.") },
+  { key: "c", label: "Costi", render: () => ui.notice("warn", "Terza scheda.") },
+], { active: "a" });
+
+// ---- progress
+const p1 = ui.progress({ label: "Download" }).set(37, 120, "Scarico i prezzi di 120 titoli…");
+const p2 = ui.progress().indeterminate("In attesa del server…");
+const p3 = ui.progress().done("Completato.");
+
+// ---- static modal and toast mocks (the live ones open on click)
+const modalMock = h("div", { class: "card", style: "max-width:520px; padding:0; box-shadow: var(--shadow-lg); border-top:4px solid var(--bad)" },
+  h("div", { class: "modal-inner" },
+    h("div", { class: "modal-head" }, h("h2", null, "Inviare l'ordine reale?")),
+    h("div", { class: "modal-body" }, h("p", null, "Acquisto di 2 NVDA a mercato, circa 329,58 $ più commissioni. L'ordine muove denaro vero.")),
+    ui.field(h("span", null, "Per confermare scrivi ", h("b", null, "COMPRA")), h("input", { type: "text" })),
+    h("div", { class: "modal-foot" }, ui.button("Annulla"), ui.button("Invia ordine", { danger: true, disabled: true }))));
+const toastMock = h("div", { class: "toast ok", style: "position:static; max-width:380px" }, h("span", { class: "toast-text" }, "Dati di 21 titoli scaricati."), h("button", { type: "button", "aria-label": "Chiudi" }, "×"));
+const toastMockBad = h("div", { class: "toast bad", style: "position:static; max-width:380px" }, h("span", { class: "toast-text" }, "Il server della dashboard non risponde."), h("button", { type: "button", "aria-label": "Chiudi" }, "×"));
+
+const err1 = Object.assign(new Error("ZZZQQ: prezzi non ancora scaricati. Avvia un download oppure disattiva la modalità offline."), { code: "not_cached", status: 409 });
+const err2 = Object.assign(new Error("Nessun dato di mercato per XYZW: Yahoo Finance non conosce questo simbolo."), { code: "no_data", status: 404 });
+const err3 = Object.assign(new Error("Il server della dashboard non risponde. È ancora acceso?"), { code: "network", status: 0 });
+
+const glossaryTable = ui.table({
+  maxHeight: 320,
+  sort: true,
+  label: "Glossario",
+  columns: [
+    { key: "label", label: "Termine", render: (r) => ui.term(r.key) },
+    { key: "key", label: "Chiave", render: (r) => h("code", null, r.key) },
+    { key: "text", label: "Spiegazione", sortable: false, className: "wide" },
+  ],
+  rows: terms().map(([key, e]) => ({ key, label: e.label, text: e.text })),
+});
+
+ui.render(root, h("div", { class: "page" },
+  ui.pageHead({
+    title: "Galleria dei componenti",
+    subtitle: `Ogni componente di ui.js e ogni funzione di fmt.js con contenuti realistici. Glossario: ${Object.keys(glossary).length} termini.`,
+    actions: [ui.button("Apri una finestra di conferma", { onClick: async () => {
+      const ok = await ui.modal({ title: "Eliminare la lista “preferiti”?", body: "La lista e i suoi 12 ticker verranno cancellati. I dati di mercato restano sul disco.", confirmLabel: "Elimina", danger: true, requireText: "ELIMINA" });
+      ui.toast(ok ? "Confermato." : "Annullato.", { tone: ok ? "ok" : "" });
+    } }), ui.button("Mostra un messaggio", { primary: true, onClick: () => ui.toast("Portafoglio salvato.", { tone: "ok" }) })],
+  }),
+
+  section("Token di colore", swatches),
+
+  section("Card, griglia e statistiche",
+    ui.grid(3,
+      ui.card({ title: "Card semplice", subtitle: "Con sottotitolo", body: h("p", null, "Contenuto della card. Il testo usa sempre i colori del testo, mai quelli delle serie.") }),
+      ui.card({ title: "Con azioni", actions: [ui.button("Esporta", { small: true }), ui.button("Aggiorna", { small: true, primary: true })], body: ui.dl([
+        ["Capitalizzazione", fmt.big(4.0e12, "USD"), "capitalizzazione"], ["P/E atteso", fmt.num(10.4, 1), "pe_atteso"], ["PEG", fmt.num(0.21, 2), "peg"], ["Margine netto", fmt.pct(0.637), "margine_netto"], ["Dato mancante", fmt.num(null)],
+      ]) }),
+      ui.card({ title: "Statistiche", body: ui.stats([
+        { label: "Prezzo", value: fmt.money(164.79, "USD") },
+        { label: "Oggi", value: fmt.delta(-0.051), tone: "down" },
+        { label: "1 anno", term: "rendimento", value: fmt.pct(0.1215, { signed: true }), tone: "up" },
+        { label: "Beta", term: "beta", value: fmt.num(2.25, 2), sub: "5 anni, mensile" },
+        { label: "Mancante", value: fmt.pct(undefined) },
+      ]) })),
+    label("ui.grid(\"auto\", …)"),
+    ui.grid("auto", ...[1, 2, 3, 4].map((i) => ui.card({ title: `Card ${i}`, body: ui.h("p", { class: "small muted" }, "Colonne automatiche da 260 px.") })))),
+
+  section("Tabella (intestazione fissa, ordinabile, numeri allineati a destra)", tbl),
+
+  section("Controlli e moduli",
+    ui.grid(2,
+      ui.card({ title: "Campi", body: h("div", { class: "form-grid" },
+        ui.field("Capitale (EUR)", ui.number({ value: 10000, min: 0 }), "Quanto vuoi investire in totale."),
+        ui.field("Ribilanciamento", ui.select([["none", "Mai"], ["monthly", "Ogni mese"], ["quarterly", "Ogni trimestre"], ["yearly", "Ogni anno"]], "yearly")),
+        ui.field(ui.term("ter", "Costo annuo massimo (TER) %"), ui.number({ value: 0.25, step: 0.05 })),
+        h("label", { class: "check-inline" }, h("input", { type: "checkbox", checked: true }), "Includi i dividendi"),
+        h("div", { class: "full" }, ui.field("Ticker", ui.tickerInput({ value: "NVDA", buttonLabel: "Apri", onSubmit: (t) => ui.toast("Apri " + t) }))),
+        h("div", { class: "full" }, ui.field("Elenco di ticker", ui.tickerList({ value: ["NVDA", "MSFT", "@sp500", "#preferiti", "ENI.MI"] }))),
+      ) }),
+      ui.card({ title: "Pesi del portafoglio", body: ui.weights({ rows: [{ ticker: "VWCE.DE", weight: 0.6 }, { ticker: "TLT", weight: 0.25 }, { ticker: "GLD", weight: 0.1 }] }) })),
+    ui.card({ title: "Pulsanti e pill", body: h("div", { class: "stack" },
+      h("div", { class: "btn-row" }, ui.button("Normale"), ui.button("Principale", { primary: true }), ui.button("Pericoloso", { danger: true }),
+        ui.button("Leggero", { ghost: true }), ui.button("Piccolo", { small: true }), ui.button("Disattivato", { primary: true, disabled: true }),
+        h("button", { type: "button", class: "linkish" }, "come link")),
+      h("div", { class: "row" }, ui.pill(fmt.delta(0.034) + " oggi", "up"), ui.pill(fmt.delta(-0.051) + " oggi", "down"), ui.pill("Buono", "ok"),
+        ui.pill("Attenzione", "warn"), ui.pill("Rischio alto", "bad"), ui.pill("n/d", "na"), ui.pill("ETF", "accent"), ui.pill("quotato in GBp", "outline"),
+        h("span", { class: "cost-tag" }, "A PAGAMENTO")),
+      h("div", { class: "row" }, ui.spinner("Calcolo in corso…"))) })),
+
+  section("Schede, fasi, avanzamento, punteggi",
+    ui.grid(2,
+      ui.card({ title: "Schede", body: tabsEl }),
+      ui.card({ title: "Fasi e avanzamento", body: h("div", { class: "stack" },
+        ui.steps(["Analisti", "Ricerca", "Trader", "Rischio", "Decisione"], 2),
+        ui.steps(["Scarica", "Calcola", "Verifica"], 1, { error: true }),
+        p1, p2, p3) })),
+    ui.grid(3,
+      ui.card({ title: ui.term("piotroski", "Piotroski"), body: ui.scoreBar(7, { max: 9, label: "7 controlli superati su 9" }) }),
+      ui.card({ title: "Salute", body: ui.scoreBar({ value: 52, max: 100, label: "Punteggio complessivo" }) }),
+      ui.card({ title: "Debole", body: ui.scoreBar(2, { max: 9, label: "Bilancio in difficoltà" }) }))),
+
+  section("Controlli di buon senso", ui.card({ body: ui.checks([
+    { status: "ok", label: "Trend", term: "sma200", text: "Prezzo +3,6% sopra la media a 200 giorni: tendenza di lungo periodo positiva." },
+    { status: "warn", label: "Momentum", term: "rsi", text: "RSI a 14 giorni 26: ipervenduto. Capire perché prima di comprare." },
+    { status: "bad", label: "Debito", term: "debito_patrimonio", text: "Debito pari a 3,4 volte il patrimonio netto." },
+    { status: "na", label: "Valutazione", term: "pe", text: "Non si applica a un fondo o ETF." },
+  ]) })),
+
+  section("Avvisi", h("div", { class: "stack" },
+    ui.notice("info", "Le simulazioni usano i prezzi rettificati per dividendi e frazionamenti."),
+    ui.notice("ok", "Tutti i 21 titoli sono aggiornati a oggi."),
+    ui.notice("warn", [h("p", null, h("b", null, "Parametri scelti guardando il passato.")), h("p", null, "Il risultato fuori campione è peggiore del 40%: probabile overfitting.")]),
+    ui.notice("bad", "L'ordine è stato rifiutato: importo sopra il massimo consentito (500 $)."))),
+
+  section("Errori (con riprova e download)", ui.grid(3,
+    ui.errorCard(err1, { ticker: "ZZZQQ", onRetry: () => ui.toast("Riprova") }),
+    ui.errorCard(err2, { onRetry: () => ui.toast("Riprova") }),
+    ui.errorCard(err3, { onRetry: () => ui.toast("Riprova"), compact: true }))),
+
+  section("Finestra di conferma e messaggi", ui.grid(2, modalMock, h("div", { class: "stack" }, toastMock, toastMockBad))),
+
+  section("Caricamento, vuoto, grafico mancante", ui.grid(3,
+    ui.card({ title: "Scheletro", body: ui.skeleton({ lines: 3, block: true }) }),
+    ui.card({ body: ui.empty("Nessuna lista personale", "Crea una lista per raggruppare i titoli che segui e usarla nelle altre pagine.", { label: "Crea una lista", onClick: () => ui.toast("Nuova lista") }) }),
+    ui.card({ title: "Grafico", body: ui.chartPlaceholder() }))),
+
+  section("Glossario e termini", ui.card({ body: h("div", { class: "stack" },
+    h("p", null, "Passa sopra o porta il fuoco su un termine: ", ui.term("sharpe"), ", ", ui.term("drawdown"), ", ", ui.term("ter"), ", ", ui.term("leva"), ". Un termine sconosciuto resta testo semplice: ", ui.term("sconosciuto", "parola qualsiasi"), "."),
+    glossaryTable) })),
+
+  section("Formattazione (fmt.js)", ui.table({
+    label: "Esempi di formattazione",
+    columns: [{ key: "call", label: "Chiamata", render: (r) => h("code", null, r.call) }, { key: "out", label: "Risultato", num: true }],
+    rows: fmtRows.map(([call, out]) => ({ call, out })),
+  })),
+));
+</script>
+</body>
+</html>
