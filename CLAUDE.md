@@ -1,0 +1,19 @@
+# TradingAgents workstation — regole di progetto
+
+Le skill in `.claude/skills/` vanno usate sempre, nei casi sotto. Invocale con lo strumento Skill prima di iniziare il lavoro, non a posteriori.
+
+## Metodo obbligatorio
+
+| Quando | Skill da usare |
+|---|---|
+| Scrivi o modifichi test (`tests/`, pytest, fixture, mock) | `python-testing` |
+| Tocchi ordini, broker eToro, rebalance, strategie che generano proposte di ordine (`tradingagents/broker/`, `routes_strategies.py`, `quant/`) | `llm-trading-agent-security` |
+| Tocchi chiamate LLM, scelta del modello, budget, caching o costi degli agenti | `cost-aware-llm-pipeline` |
+| Finisci una feature o un refactor, prima di un commit/PR | `verification-loop` |
+
+## Regole
+
+1. **Prima di dichiarare un lavoro concluso** esegui `verification-loop` e riporta l'esito PASS/FAIL, con gli eventuali fallimenti così come sono.
+2. **Ordini reali:** nessun codice deve poter inviare un ordine a eToro senza conferma esplicita dell'utente. Limiti di spesa e controlli pre-invio restano attivi (vedi `llm-trading-agent-security`).
+3. **Budget ridotto:** preferisci modelli economici e poche chiamate; non aggiungere agenti o cicli che consumano token senza dirlo.
+4. Le skill sono copiate dal repo `everything-claude-code` (licenza MIT). Non aggiungere hook o agenti da quel repo senza averne letto il codice.
