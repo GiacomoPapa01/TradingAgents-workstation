@@ -232,12 +232,17 @@ def estimate_cost_usd(tokens: dict[str, tuple[int, int]]) -> float | None:
 # ---------------------------------------------------------------------------
 
 
+# Graph keys without company fundamentals: coins, and funds (ETF, mutual fund, index),
+# which the dashboard passes as "fund" in the lean profile only.
+NO_FUNDAMENTALS = ("crypto", "fund")
+
+
 def default_graph_factory(asset_type: str, config: dict, callbacks: list) -> Any:
-    """Build a ``TradingAgentsGraph`` for one asset type (crypto skips fundamentals)."""
+    """Build a ``TradingAgentsGraph`` for one asset type (crypto and funds skip fundamentals)."""
     from tradingagents.graph.trading_graph import TradingAgentsGraph
 
     analysts = ["market", "social", "news", "fundamentals"]
-    if asset_type == "crypto":
+    if asset_type in NO_FUNDAMENTALS:
         analysts.remove("fundamentals")
     return TradingAgentsGraph(
         selected_analysts=analysts, debug=False, config=config, callbacks=callbacks,

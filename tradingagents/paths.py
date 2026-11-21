@@ -40,3 +40,8 @@ def dashboard_dir() -> Path:
 def broker_dir() -> Path:
     """Broker audit log of every order request and response (``TRADINGAGENTS_BROKER_DIR``)."""
     return _area("TRADINGAGENTS_BROKER_DIR", "broker")
+
+
+def strategies_dir() -> Path:
+    """Your own strategy files and the saved strategies (``TRADINGAGENTS_STRATEGIES_DIR``)."""
+    return _area("TRADINGAGENTS_STRATEGIES_DIR", "strategies")

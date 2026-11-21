@@ -206,7 +206,7 @@ export async function mount(root, ctx) {
     const dist = (p.distribution || {}).histogram;
     const seas = tableRows((p.seasonality || {}).table);
     queueMicrotask(() => {
-      if (p.series && p.series.equity) chart(ctx, eqBox, "line", { series: [{ name: "Valore di 1 investito (dividendi reinvestiti)", dates: p.series.equity.dates, values: p.series.equity.values }], scale: "log", height: 260, yFormat: (x) => fmt.num(x, x < 10 ? 2 : 0), label: `Crescita di un investimento in ${ticker}, scala logaritmica` }, disposers);
+      if (p.series && p.series.equity) chart(ctx, eqBox, "line", { series: [{ name: "Valore di 1 investito (dividendi reinvestiti)", dates: p.series.equity.dates, values: p.series.equity.values }], height: 260, yFormat: (x) => fmt.num(x, x < 10 ? 2 : 0), label: `Crescita di un investimento in ${ticker}` }, disposers);
       if (p.series && p.series.drawdown) chart(ctx, ddBox, "line", { series: [{ name: "Distanza dal massimo", dates: p.series.drawdown.dates, values: p.series.drawdown.values, color: "s8" }], area: true, baseline: 0, yFormat: "pct", height: 200, label: `Distanza di ${ticker} dal massimo precedente` }, disposers);
       if (dist) chart(ctx, histBox, "histogram", { edges: dist.edges, counts: dist.counts, overlay: dist.normal_counts ? { name: "Curva normale", values: dist.normal_counts } : undefined, xFormat: "pct", height: 220, label: "Distribuzione dei rendimenti giornalieri" }, disposers);
       if (seas.length) chart(ctx, seasBox, "bars", { categories: seas.map((r) => MONTHS[Number(r._index) - 1] || r._index), series: [{ name: "Rendimento medio del mese", values: seas.map((r) => r.mean) }], yFormat: "pct", height: 220, label: "Rendimento medio per mese dell'anno" }, disposers);

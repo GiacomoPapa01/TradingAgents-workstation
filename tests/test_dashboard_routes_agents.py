@@ -32,7 +32,7 @@ def test_settings_report_profiles_costs_and_availability(ws, tmp_path):
     with running_server(ws) as base:
         status, data, _ = call(base, "GET", "/api/agents/settings")
     assert status == 200 and data["available"] is True and data["provider"] == "anthropic"
-    assert [p["key"] for p in data["profiles"]] == ["completa", "rapida"]
+    assert [p["key"] for p in data["profiles"]] == ["completa", "rapida", "snella"]
     assert data["profiles"][0]["cost_usd"] == 0.2 and data["language"] == "Italian"
     assert data["data_dir"] == str(tmp_path / "dashboard") and data["memory_days"] == 10
     assert data["api_key_env"] == "ANTHROPIC_API_KEY" and data["api_key_present"] is True

@@ -8,6 +8,16 @@ import yfinance as yf
 from stockstats import wrap
 from yfinance.exceptions import YFRateLimitError
 
+try:
+    from curl_cffi.requests.exceptions import RequestException as CurlRequestException
+except ImportError:  # pragma: no cover - used by older yfinance releases
+    CurlRequestException = ()
+
+try:
+    from requests.exceptions import RequestException as RequestsRequestException
+except ImportError:  # pragma: no cover - requests is a project dependency
+    RequestsRequestException = ()
+
 from .config import get_config
 from .symbol_utils import NoMarketDataError, normalize_symbol
 from .utils import safe_ticker_component
@@ -33,19 +43,23 @@ DEEP_HISTORY_START = "2010-01-01"
 
 
 def yf_retry(func, max_retries=3, base_delay=2.0):
-    """Execute a yfinance call with exponential backoff on rate limits.
+    """Execute a yfinance call with exponential backoff on transient failures.
 
     yfinance raises YFRateLimitError on HTTP 429 responses but does not
-    retry them internally. This wrapper adds retry logic specifically
-    for rate limits. Other exceptions propagate immediately.
+    retry them internally.  Its HTTP backend can also return a transient
+    transport error (for example a truncated Yahoo response).  Retry both;
+    invalid symbols and data-shape errors still propagate immediately.
     """
     for attempt in range(max_retries + 1):
         try:
             return func()
-        except YFRateLimitError:
+        except (YFRateLimitError, CurlRequestException, RequestsRequestException) as exc:
             if attempt < max_retries:
                 delay = base_delay * (2 ** attempt)
-                logger.warning(f"Yahoo Finance rate limited, retrying in {delay:.0f}s (attempt {attempt + 1}/{max_retries})")
+                logger.warning(
+                    "Yahoo Finance request failed (%s), retrying in %.0fs (attempt %d/%d)",
+                    type(exc).__name__, delay, attempt + 1, max_retries,
+                )
                 time.sleep(delay)
             else:
                 raise

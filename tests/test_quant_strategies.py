@@ -616,7 +616,7 @@ def test_describe_is_json_safe_and_complete():
     assert [x["key"] for x in d] == list(st.STRATEGIES)
     by_key = {x["key"]: x for x in d}
     sma = by_key["sma_trend"]
-    assert set(sma) == {"key", "label", "description", "scope", "params"}
+    assert set(sma) == {"key", "label", "description", "scope", "source", "params"}
     p = sma["params"][0]
     assert p == {"name": "n", "label": p["label"], "default": 200, "min": 2, "max": 400,
                  "step": 1, "choices": []}

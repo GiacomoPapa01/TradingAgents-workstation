@@ -181,6 +181,97 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Lean Research Manager (research plan + trade proposal + risk review in one call)
+# ---------------------------------------------------------------------------
+
+
+class LeanPlan(BaseModel):
+    """Everything the lean pipeline asks of its single manager call.
+
+    It replaces three steps of the full pipeline: the Research Manager's plan,
+    the Trader's transaction proposal and the three-voice risk debate. Each
+    group of fields is rendered back to the markdown shape of the step it
+    replaces, so the Portfolio Manager, memory and saved reports keep working.
+    """
+
+    recommendation: PortfolioRating = Field(
+        description=(
+            "The investment recommendation. Exactly one of Buy / Overweight / "
+            "Hold / Underweight / Sell. Reserve Hold for situations where the "
+            "evidence on both sides is genuinely balanced."
+        ),
+    )
+    rationale: str = Field(
+        description=(
+            "Summary of the strongest points from both sides of the debate, "
+            "ending with which arguments led to the recommendation."
+        ),
+    )
+    strategic_actions: str = Field(
+        description="Concrete steps to implement the recommendation, with sizing guidance.",
+    )
+    action: TraderAction = Field(
+        description="The transaction direction for this round. Exactly one of Buy / Hold / Sell.",
+    )
+    entry_price: float | None = Field(
+        default=None,
+        description="Optional entry price target in the instrument's quote currency.",
+    )
+    stop_loss: float | None = Field(
+        default=None,
+        description="Optional stop-loss price in the instrument's quote currency.",
+    )
+    position_sizing: str | None = Field(
+        default=None,
+        description="Optional sizing guidance, e.g. '5% of portfolio'.",
+    )
+    risk_upside: str = Field(
+        description=(
+            "The aggressive view: what upside the plan could be leaving on the "
+            "table and when more exposure would be justified. One to three sentences."
+        ),
+    )
+    risk_downside: str = Field(
+        description=(
+            "The conservative view: the main ways the plan can lose money, the "
+            "price levels or events that would invalidate it. One to three sentences."
+        ),
+    )
+    risk_verdict: str = Field(
+        description=(
+            "The balanced conclusion: whether the plan's size and levels are "
+            "proportionate to those risks, and what to adjust if not."
+        ),
+    )
+
+    @field_validator("entry_price", "stop_loss", mode="before")
+    @classmethod
+    def _nullish_float_to_none(cls, v):
+        return _coerce_optional_float(v)
+
+
+def lean_plan_parts(plan: LeanPlan) -> tuple[str, str, str]:
+    """(research plan, trade proposal, risk review) as the markdown of the steps they replace."""
+    research = render_research_plan(ResearchPlan(
+        recommendation=plan.recommendation, rationale=plan.rationale,
+        strategic_actions=plan.strategic_actions,
+    ))
+    trade = render_trader_proposal(TraderProposal(
+        action=plan.action, reasoning=plan.strategic_actions,
+        entry_price=plan.entry_price, stop_loss=plan.stop_loss,
+        position_sizing=plan.position_sizing,
+    ))
+    risk = "\n".join([
+        f"**Upside (aggressive view)**: {plan.risk_upside}",
+        "",
+        f"**Downside (conservative view)**: {plan.risk_downside}",
+        "",
+        f"**Verdict (neutral view)**: {plan.risk_verdict}",
+    ])
+    return research, trade, risk
+
+
+# ---------------------------------------------------------------------------
 # Portfolio Manager
 # ---------------------------------------------------------------------------
 

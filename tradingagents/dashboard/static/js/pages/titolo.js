@@ -21,11 +21,6 @@ const CHECK_TERMS = {
   analysts: "target_analisti", short: "short_float",
 };
 const POLL_MS = 3000;
-// Yahoo's consensus words, in plain Italian.
-const RECOMMENDATION_IT = {
-  strong_buy: "acquisto deciso", buy: "acquisto", hold: "mantenere", underperform: "sotto la media",
-  sell: "vendita", strong_sell: "vendita decisa", none: "nessuno",
-};
 // Downloading a ticker that is not on disk may take longer than an ordinary request.
 const ONLINE_TIMEOUT_MS = 120000;
 
@@ -48,11 +43,6 @@ function priceFormatter(fmt, kind, cur) {
   return (v) => fmt.money(v, cur);
 }
 
-function recommendationIt(text) {
-  const key = String(text || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-  return RECOMMENDATION_IT[key] || String(text || "");
-}
-
 export async function mount(root, ctx) {
   const { ui, params } = ctx;
   const ticker = (params[0] || "").trim().toUpperCase();
@@ -62,7 +52,7 @@ export async function mount(root, ctx) {
     await renderWelcome(root, ctx);
     return cleanup;
   }
-  const page = ui.h("div", { class: "page" });
+  const page = ui.h("div", { class: "page market-page" });
   ui.render(root, page);
   await renderTicker(page, ctx, ticker, disposers);
   return cleanup;
@@ -180,7 +170,7 @@ async function renderTicker(page, ctx, ticker, disposers) {
   const cur = f.currency || "USD";
   const kind = snap.kind || f.kind || (f.is_fund ? "etf" : "stock");
 
-  const chartBox = ui.h("div", { class: "chart-box" });
+  const chartBox = ui.h("div", { class: "chart-box market-chart" });
   if (!snap.ticker) snap.ticker = ticker;
   snap.kind = kind;
   const parts = [
@@ -188,16 +178,17 @@ async function renderTicker(page, ctx, ticker, disposers) {
     staleNotice(ctx, snap, kind),
     ui.grid("minmax(0, 3fr) minmax(0, 2fr)",
       ui.card({
-        title: "Prezzo, ultimo anno",
+        className: "market-chart-card",
+        title: "Andamento del prezzo",
         subtitle: ui.h("span", null, "Chiusura con la ", ctx.ui.term("sma50", "media a 50 giorni"), " e la ", ctx.ui.term("sma200", "media a 200 giorni")),
         body: chartBox,
       }),
       ui.card({
+        className: "market-checks-card",
         title: ui.term("controlli", "Controlli di buon senso"),
         subtitle: "Regole semplici che descrivono il presente. Non prevedono nulla.",
         body: ui.checks((snap.checks || []).map((c) => ({ ...c, term: CHECK_TERMS[c.key] }))),
       })),
-    ui.grid("auto", factCards(ctx, snap, kind)),
     sizingCard(ctx, snap, kind),
   ];
   const agentsBox = ui.h("div", { class: "stack" });
@@ -228,7 +219,7 @@ function hero(ctx, snap, kind) {
     : null;
   const enc = encodeURIComponent(ticker);
   return ui.card({
-    className: "hero-card",
+    className: "hero-card market-hero-card",
     label: `${name} (${ticker})`,
     body: ui.h("div", { class: "hero" },
       ui.h("div", { class: "hero-name" },
@@ -294,9 +285,9 @@ function drawChart(ctx, box, snap, cur, disposers) {
       panes: {
         price: {
           series: [
-            { type: "line", values: s.close, name: "Chiusura", width: 2 },
-            { type: "line", values: s.sma50, name: "Media 50 giorni", width: 1.5 },
-            { type: "line", values: s.sma200, name: "Media 200 giorni", width: 1.5 },
+            { type: "line", values: s.close, name: "Chiusura", color: "--accent", width: 2.5 },
+            { type: "line", values: s.sma50, name: "Media 50 giorni", color: "--s3", width: 1.5 },
+            { type: "line", values: s.sma200, name: "Media 200 giorni", color: "--s2", width: 1.5 },
           ],
           // an index is in points: no currency, and no decimals on big values to keep the axis short
           format: snap.kind === "index" ? (v) => fmt.num(v, Math.abs(v) >= 1000 ? 0 : 2)
@@ -445,6 +436,7 @@ function sizingCard(ctx, snap, kind) {
         ? "Un tasso di cambio serve a convertire gli importi, non è un investimento da dimensionare qui."
         : "Un future usa la leva: il calcolo semplice di questa scheda non ne descrive il rischio.";
     return ui.card({
+      className: "market-sizing-card",
       title: ui.term("dimensione_posizione", "Quanto comprare"),
       body: ui.notice("info", why),
     });
@@ -503,6 +495,7 @@ function sizingCard(ctx, snap, kind) {
   for (const input of [cap, maxPct, fee, atrMult]) input.addEventListener("input", update);
   update();
   return ui.card({
+    className: "market-sizing-card",
     title: ui.term("dimensione_posizione", "Quanto comprare"),
     subtitle: "Un conto semplice per decidere la dimensione della posizione e sapere in anticipo quanto puoi perdere.",
     body: ui.grid("minmax(0, 2fr) minmax(0, 3fr)",

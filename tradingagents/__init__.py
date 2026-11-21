@@ -1,6 +1,12 @@
 import contextlib
 import warnings
 
+from .yfinance_runtime import configure_yfinance_cache
+
+# Must run before the first Ticker/Search call: yfinance persists cookies and
+# timezone data in SQLite and its OS default is not always writable.
+configure_yfinance_cache()
+
 # Load .env files at package import so DEFAULT_CONFIG's env-var overlay
 # (and every llm_clients consumer) sees the user's keys regardless of
 # which entry point started the process. find_dotenv(usecwd=True) walks

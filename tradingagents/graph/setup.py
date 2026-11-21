@@ -11,6 +11,7 @@ from tradingagents.agents import (
     create_bull_researcher,
     create_conservative_debator,
     create_fundamentals_analyst,
+    create_lean_research_manager,
     create_market_analyst,
     create_msg_delete,
     create_neutral_debator,
@@ -59,7 +60,7 @@ class GraphSetup:
         self.conditional_logic = conditional_logic
 
     def setup_graph(
-        self, selected_analysts=("market", "social", "news", "fundamentals")
+        self, selected_analysts=("market", "social", "news", "fundamentals"), lean: bool = False
     ):
         """Set up and compile the agent workflow graph.
 
@@ -69,6 +70,9 @@ class GraphSetup:
                 - "social": Social media analyst
                 - "news": News analyst
                 - "fundamentals": Fundamentals analyst
+            lean: one Research Manager call also writes the transaction proposal and
+                the risk review, replacing the Trader and the three risk analysts
+                (four LLM calls fewer per analysis).
         """
         plan = build_analyst_execution_plan(selected_analysts)
 
@@ -82,14 +86,11 @@ class GraphSetup:
         # Create researcher and manager nodes
         bull_researcher_node = create_bull_researcher(self.quick_thinking_llm)
         bear_researcher_node = create_bear_researcher(self.quick_thinking_llm)
-        research_manager_node = create_research_manager(self.deep_thinking_llm)
-        trader_node = create_trader(self.quick_thinking_llm)
-
-        # Create risk analysis nodes
-        aggressive_analyst = create_aggressive_debator(self.quick_thinking_llm)
-        neutral_analyst = create_neutral_debator(self.quick_thinking_llm)
-        conservative_analyst = create_conservative_debator(self.quick_thinking_llm)
-        portfolio_manager_node = create_portfolio_manager(self.deep_thinking_llm)
+        if lean:
+            research_manager_node = create_lean_research_manager(self.deep_thinking_llm)
+        else:
+            research_manager_node = create_research_manager(self.deep_thinking_llm)
+        portfolio_manager_node = create_portfolio_manager(self.deep_thinking_llm, lean=lean)
 
         # Create workflow
         workflow = StateGraph(AgentState)
@@ -104,11 +105,12 @@ class GraphSetup:
         workflow.add_node("Bull Researcher", bull_researcher_node)
         workflow.add_node("Bear Researcher", bear_researcher_node)
         workflow.add_node("Research Manager", research_manager_node)
-        workflow.add_node("Trader", trader_node)
-        workflow.add_node("Aggressive Analyst", aggressive_analyst)
-        workflow.add_node("Neutral Analyst", neutral_analyst)
-        workflow.add_node("Conservative Analyst", conservative_analyst)
         workflow.add_node("Portfolio Manager", portfolio_manager_node)
+        if not lean:
+            workflow.add_node("Trader", create_trader(self.quick_thinking_llm))
+            workflow.add_node("Aggressive Analyst", create_aggressive_debator(self.quick_thinking_llm))
+            workflow.add_node("Neutral Analyst", create_neutral_debator(self.quick_thinking_llm))
+            workflow.add_node("Conservative Analyst", create_conservative_debator(self.quick_thinking_llm))
 
         # Define edges
         # Start with the first analyst
@@ -141,15 +143,18 @@ class GraphSetup:
                 self.conditional_logic.should_continue_debate,
                 DEBATE_PATH_MAP,
             )
-        workflow.add_edge("Research Manager", "Trader")
-        workflow.add_edge("Trader", "Aggressive Analyst")
-        # All three risk edges share the complete RISK_ANALYSIS_PATH_MAP (#1088).
-        for risk_node in ("Aggressive Analyst", "Conservative Analyst", "Neutral Analyst"):
-            workflow.add_conditional_edges(
-                risk_node,
-                self.conditional_logic.should_continue_risk_analysis,
-                RISK_ANALYSIS_PATH_MAP,
-            )
+        if lean:
+            workflow.add_edge("Research Manager", "Portfolio Manager")
+        else:
+            workflow.add_edge("Research Manager", "Trader")
+            workflow.add_edge("Trader", "Aggressive Analyst")
+            # All three risk edges share the complete RISK_ANALYSIS_PATH_MAP (#1088).
+            for risk_node in ("Aggressive Analyst", "Conservative Analyst", "Neutral Analyst"):
+                workflow.add_conditional_edges(
+                    risk_node,
+                    self.conditional_logic.should_continue_risk_analysis,
+                    RISK_ANALYSIS_PATH_MAP,
+                )
 
         workflow.add_edge("Portfolio Manager", END)
 

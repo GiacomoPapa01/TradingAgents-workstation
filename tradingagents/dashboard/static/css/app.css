@@ -269,6 +269,23 @@ code, kbd { font-family: var(--mono); font-size: .92em; background: var(--surfac
 .nav a:hover { color: var(--text); }
 .nav a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 650; }
 
+.subnav { background: var(--surface-2); border-top: 1px solid var(--border); }
+.subnav ul {
+  list-style: none; margin: 0 auto; max-width: 1280px; padding: 0 12px;
+  display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin;
+}
+.subnav a {
+  display: block; padding: 6px 10px; color: var(--text-2); text-decoration: none; font-size: 12.5px;
+  white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.subnav a:hover { color: var(--text); }
+.subnav a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+details.more { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+details.more > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; color: var(--text-2); }
+details.more[open] > summary { border-bottom: 1px solid var(--border); }
+details.more > .more-body { padding: 12px; display: grid; gap: 12px; }
+
 main#view {
   display: block; max-width: 1280px; margin: 0 auto; padding: 16px 16px 40px; min-height: 60vh;
 }
@@ -673,6 +690,48 @@ dialog.modal.danger { border-top: 4px solid var(--bad); }
 
 /* ------------------------------------------------------------------ titolo page */
 
+.market-page { gap: 18px; }
+.market-page .market-hero-card {
+  position: relative; overflow: hidden; padding: 20px;
+  border-radius: 22px; border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  background:
+    radial-gradient(circle at 92% 4%, color-mix(in srgb, var(--accent-soft) 78%, transparent), transparent 35%),
+    var(--surface);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--accent) 10%, transparent), var(--shadow);
+}
+.market-page .market-hero-card::after {
+  content: ""; position: absolute; right: -42px; bottom: -56px; width: 180px; height: 180px;
+  border: 22px solid color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 50%; pointer-events: none;
+}
+.market-page .hero { position: relative; z-index: 1; gap: 18px 36px; }
+.market-page .hero-price {
+  padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 15%, var(--border));
+  border-radius: 16px; background: color-mix(in srgb, var(--surface) 82%, var(--accent-soft));
+}
+.market-page .price-big { font-size: clamp(30px, 4vw, 38px); }
+.market-page .hero-price .stats { gap: 8px; }
+.market-page .hero-price .stat { padding: 7px 8px; border-radius: 10px; background: color-mix(in srgb, var(--surface) 78%, transparent); }
+.market-page .hero-price .stat-value { font-size: 15px; }
+.market-page .market-chart-card, .market-page .market-checks-card, .market-page .market-sizing-card {
+  border-radius: 20px; padding: 18px; box-shadow: 0 8px 22px color-mix(in srgb, var(--text) 5%, transparent), var(--shadow);
+}
+.market-page .market-chart-card { border-color: color-mix(in srgb, var(--accent) 20%, var(--border)); }
+.market-page .market-chart-card .card-head { margin-bottom: 14px; }
+.market-page .market-chart {
+  min-height: 318px; padding: 10px; border: 1px solid var(--border); border-radius: 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 38%, var(--surface)), var(--surface));
+}
+.market-page .market-chart .tac-bar { padding: 0 2px 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.market-page .market-chart .tac-btn { border-radius: 999px; padding-inline: 10px; }
+.market-page .market-chart .tac-stage { overflow: hidden; border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border)); border-radius: 12px; background: var(--surface); }
+.market-page .market-chart .tac-stage canvas { border-radius: 11px; }
+.market-page .market-checks-card { background: color-mix(in srgb, var(--surface) 92%, var(--surface-2)); }
+.market-page .market-checks-card .checks { gap: 10px; }
+.market-page .market-checks-card .checks li { padding: 8px; border-radius: 12px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--border) 88%, transparent); }
+.market-page .market-sizing-card { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
+.market-page .market-sizing-card .card-head { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.market-page .market-sizing-card .sizing { padding: 12px 14px; border-radius: 14px; background: var(--surface-2); }
+
 .hero { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; }
 .hero-name { flex: 1 1 320px; min-width: 0; }
 .hero-name h1 { font-size: 22px; overflow-wrap: anywhere; }
@@ -706,6 +765,32 @@ details.fold > .fold-body { padding: 0 0 12px; font-size: 13.5px; overflow-x: au
 .md-body h1, .md-body h2, .md-body h3 { font-size: 14px; margin-top: 10px; }
 .pre-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--text-2); }
 .sizing p { margin: 0 0 6px; }
+
+@media (max-width: 720px) {
+  .market-page .market-hero-card, .market-page .market-chart-card,
+  .market-page .market-checks-card, .market-page .market-sizing-card { border-radius: 16px; padding: 14px; }
+  .market-page .market-chart { min-height: 288px; padding: 7px; }
+  .market-page .hero-price { padding: 12px; }
+}
+
+/* ------------------------------------------------------------------ Ricerca AI (research, archive, sources) */
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px 18px; margin: 0; }
+.fact { display: grid; gap: 1px; min-width: 0; }
+.fact dt { font-size: 12px; color: var(--muted); font-weight: 550; }
+.fact dd { margin: 0; overflow-wrap: anywhere; font-size: 13.5px; }
+.target-name { font-size: 16px; margin-bottom: 6px; }
+.config-summary { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); padding: 10px 12px; }
+.config-summary h3 { margin: 0 0 8px; font-size: 13.5px; }
+.provenance { display: grid; gap: 6px; }
+.provenance p { margin: 0; }
+.report-stage { margin: 10px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.evidence { margin-bottom: 10px; padding: 8px 10px; background: var(--surface-2); border-radius: var(--radius-sm); }
+.evidence-list { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; }
+details.mini-fold { margin-top: 4px; font-size: 12.5px; }
+details.mini-fold > summary { cursor: pointer; color: var(--accent); }
+ul.articles { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+@media (max-width: 760px) { .facts { grid-template-columns: 1fr; } }
 
 /* ------------------------------------------------------------------ gallery (dev) */
 
@@ -762,3 +847,9 @@ details.fold > .fold-body { padding: 0 0 12px; font-size: 13.5px; overflow-x: au
 @media print {
   details::details-content { content-visibility: visible; display: block; }
 }
+
+.saved-row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between;
+  padding: 10px 0; border-top: 1px solid var(--border); }
+.saved-row:first-child { border-top: 0; }
+.saved-info { min-width: 0; overflow-wrap: anywhere; }
+.card .small { overflow-wrap: anywhere; }

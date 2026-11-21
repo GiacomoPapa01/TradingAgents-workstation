@@ -22,7 +22,19 @@ from tradingagents.agents.utils.structured import (
 )
 
 
-def create_portfolio_manager(llm):
+def _lean_context(state) -> str:
+    """The lean pipeline's context: one plan, its transaction and its risk review."""
+    parts = [f"- Research Manager's investment plan: **{state['investment_plan']}**"]
+    if state.get("trader_investment_plan"):
+        parts.append(f"- Transaction proposal: **{state['trader_investment_plan']}**")
+    review = (state.get("risk_debate_state") or {}).get("history", "")
+    if review:
+        parts.append(f"\n**Risk Review (by the Research Manager):**\n{review}")
+    return "\n".join(parts)
+
+
+def create_portfolio_manager(llm, lean: bool = False):
+    """``lean`` reads the lean pipeline's single risk review instead of a risk debate."""
     structured_llm = bind_structured(llm, PortfolioDecision, "Portfolio Manager")
 
     def portfolio_manager_node(state) -> dict:
@@ -42,18 +54,34 @@ def create_portfolio_manager(llm):
         position_context = state.get("position_context", "")
         position_block = f"\n{position_context}\n" if position_context else ""
 
-        prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
+        scale = """**Rating Scale** (use exactly one):
+- **Buy**: Strong conviction to enter or add to position
+- **Overweight**: Favorable outlook, gradually increase exposure
+- **Hold**: Maintain current position, no action needed
+- **Underweight**: Reduce exposure, take partial profits
+- **Sell**: Exit position or avoid entry"""
+
+        if lean:
+            prompt = f"""As the Portfolio Manager, review the Research Manager's plan and its risk review, then deliver the final trading decision.
 
 {instrument_context}
 {position_block}
 ---
 
-**Rating Scale** (use exactly one):
-- **Buy**: Strong conviction to enter or add to position
-- **Overweight**: Favorable outlook, gradually increase exposure
-- **Hold**: Maintain current position, no action needed
-- **Underweight**: Reduce exposure, take partial profits
-- **Sell**: Exit position or avoid entry
+{scale}
+
+**Context:**
+{_lean_context(state)}
+{lessons_line}
+---"""
+        else:
+            prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
+
+{instrument_context}
+{position_block}
+---
+
+{scale}
 
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
@@ -62,7 +90,8 @@ def create_portfolio_manager(llm):
 **Risk Analysts Debate History:**
 {history}
 
----
+---"""
+        prompt += f"""
 
 Be decisive and ground every conclusion in specific evidence from the analysts.
 

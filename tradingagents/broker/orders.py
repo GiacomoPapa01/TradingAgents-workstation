@@ -500,6 +500,10 @@ class OrderDesk:
         with contextlib.suppress(OSError):
             self._audit(event, **fields)
 
+    def exchange_name(self, instrument: Mapping) -> str | None:
+        """The eToro exchange description of an instrument, ``None`` when unknown."""
+        return self._exchange_name(instrument)
+
     def _exchange_name(self, instrument: Mapping) -> str | None:
         exchange_id = _int(_get(instrument, "exchangeId", "exchangeID"))
         if exchange_id is None or self.client is None:

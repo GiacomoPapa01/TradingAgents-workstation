@@ -109,6 +109,9 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # Debate and discussion settings
     "max_debate_rounds": 1,
     "max_risk_discuss_rounds": 1,
+    # Lean pipeline: the Research Manager also writes the transaction proposal and
+    # the risk review (no Trader, no three-voice risk debate: four LLM calls fewer).
+    "lean_pipeline": False,
     "max_recur_limit": 100,
     # News / data fetching parameters
     # Increase for longer lookback strategies or to broaden macro coverage;

@@ -29,6 +29,7 @@ in `C:\Users\<tu>\.tradingagents\`:
 | `advisor` | profilo, posizioni, diario, portafogli salvati |
 | `dashboard` | archivio delle analisi con gli agenti |
 | `broker` | registro degli ordini eToro (un file al mese, senza chiavi) |
+| `strategies` | i file delle tue strategie (`.py`) e le strategie salvate (`mie_strategie.json`) |
 
 Ogni cartella si può spostare con le variabili `TRADINGAGENTS_HOME` o
 `TRADINGAGENTS_MARKET_DIR`, `..._ADVISOR_DIR`, `..._DASHBOARD_DIR`,
@@ -100,6 +101,41 @@ provate sul passato con i costi, sempre contro il comprare e tenere. Per un
 solo titolo il grafico mostra dove la regola avrebbe comprato e venduto. *La
 prova onesta dei parametri* sceglie i parametri sulla prima parte della storia
 e li giudica sul resto.
+
+### Le tue strategie e gli ordini su eToro
+
+Il menu ha cinque voci: **Mercato** (scheda, grafici, azienda, screener),
+**Strategie**, **Portafoglio** (conto eToro, simulazioni, consulente), **Agenti**
+e **Dati**.
+
+1. *Scrivere una regola tua.* Nella cartella `strategies` (di solito
+   `~/.tradingagents/strategies`) c'è `esempio_momentum.py`: copialo, cambia
+   nome interno, parametri e logica. Una regola riceve i prezzi e restituisce i
+   pesi voluti (0-1, somma al massimo 1, il resto è liquidità). Premi *Rileggi
+   i file* nella pagina Strategie: la regola compare con i suoi parametri. Un
+   file con un errore viene segnalato e non ferma gli altri.
+2. *Provarla e salvarla.* Nel **Backtest** (Strategie > Backtest) scegli
+   regola, titoli, parametri, periodo (Dal/Al) e capitale. Premi *Esegui il
+   backtest*: la pagina scarica da Yahoo Finance i prezzi che mancano o hanno
+   più di 24 ore, poi prova la regola con i costi contro il comprare e tenere.
+   La tabella *Serie storiche usate* mostra per ogni titolo da quando ci sono i
+   prezzi e da dove vengono, e spiega quale titolo (o quale tasso di cambio)
+   accorcia il periodo comune. Se un aggiornamento fallisce si usano i prezzi
+   già sul disco e te lo dice. Poi *Salva la strategia* con un nome e un budget
+   in dollari: compare in *Le mie strategie*, da cui si rifà la prova o si
+   modifica.
+3. *Gli ordini di oggi.* *Ordini di oggi* calcola la posizione che la regola
+   vuole adesso e la confronta con quello che hai su eToro (solo i titoli di
+   quella strategia): ne escono acquisti e vendite. Prima si inviano le
+   vendite, poi si ricalcola e si inviano gli acquisti. Ogni ordine passa
+   dall'anteprima di eToro (costi, liquidità, tetto per ordine) e da una
+   conferma tua; sul conto reale devi scrivere CONFERMO. Senza chiavi eToro il
+   piano è solo una simulazione da conto vuoto.
+4. *Ordini semplici.* Un acquisto singolo a mercato si fa da Portafoglio >
+   Conto eToro > Nuovo ordine.
+
+Non far lavorare due strategie sugli stessi titoli: vedrebbero le stesse
+posizioni sul conto e si contraddirebbero (la pagina te lo segnala).
 
 **Screener** – mette in classifica un elenco (un universo, una tua lista o
 tutto il disco) secondo un criterio pronto (qualità a prezzo ragionevole,
@@ -175,3 +211,12 @@ la prima volta usa il demo.
   ancora.
 - Le tasse sono una stima semplice (aliquota sulle plusvalenze realizzate);
   minusvalenze pregresse, bollo e regimi fiscali particolari non sono gestiti.
+
+## Ricerca AI (menu "Ricerca AI")
+
+Tre pagine sul motore degli agenti, senza modificarlo: **Ricerca** (nuova ricerca, monitor di esecuzione, rapporto), **Archivio** (tutte le ricerche salvate) e **Fonti dati** (stato reale dei fornitori).
+
+- Avvio: `python scripts/dashboard.py`, poi menu *Ricerca AI*. Una ricerca costa denaro e va confermata; si può seguire anche dopo un refresh (`#/ricerca/<id>`).
+- Ogni ricerca salva le **fonti** usate (fornitore, orario di recupero, articoli con editore, link e data di pubblicazione quando il fornitore la dà) nel campo `sources` del suo file JSON. Le ricerche precedenti non le hanno.
+- *Fonti dati* prova ogni fornitore con richieste reali: implementato, in uso, configurato, autenticato e testato sono fatti distinti. Per il modello linguistico la prova usa 1 solo token. Stato in `~/.tradingagents/dashboard/research/provider_health.json`.
+- API aggiunte: `GET /api/research/config`, `GET /api/research/target?ticker=`, `GET /api/research/providers`, `POST /api/research/providers/test` (job). Il resto riusa `/api/agents/*`.

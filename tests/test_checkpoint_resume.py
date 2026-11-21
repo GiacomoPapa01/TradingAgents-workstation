@@ -209,6 +209,10 @@ class TestCheckpointSignature(unittest.TestCase):
         self.assertNotEqual(base, g._run_signature("stock"))      # debate depth
         g.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 5}
         self.assertNotEqual(base, g._run_signature("stock"))      # risk depth
+        g.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 1, "lean_pipeline": True}
+        self.assertNotEqual(base, g._run_signature("stock"))      # lean pipeline
+        g.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 1, "lean_pipeline": False}
+        self.assertEqual(base, g._run_signature("stock"))         # off = old signature
         # Stable for identical inputs.
         g.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 1}
         self.assertEqual(base, g._run_signature("stock"))

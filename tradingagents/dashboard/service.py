@@ -31,6 +31,7 @@ from tradingagents.backtest import (
 )
 from tradingagents.backtest_report import parse_fields
 from tradingagents.dashboard.jobs import redact_secrets
+from tradingagents.dashboard.research_sources import TRACER
 from tradingagents.dashboard.snapshot import load_snapshot
 from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.utils import safe_ticker_component
@@ -66,8 +67,32 @@ PROFILES: dict[str, dict[str, Any]] = {
         "cost_usd": 0.05,
         "minutes": 5,
     },
+    "snella": {
+        "label": "Snella",
+        "description": "Come Completa, con meno agenti: il research manager scrive anche "
+                       "proposta e controllo del rischio; niente fondamentali su ETF e fondi",
+        "quick_think_llm": "claude-haiku-5-5",
+        "deep_think_llm": "claude-opus-5-5",
+        "anthropic_effort": "medium",
+        # Estimate, not measured: Completa minus the Trader and the three risk voices.
+        "cost_usd": 0.17,
+        "minutes": 4,
+        "lean": True,
+    },
 }
 DEFAULT_PROFILE = "completa"
+
+# ``latest_speaker`` the lean Research Manager leaves in the risk state. Same value as
+# ``agents.managers.lean_manager.LEAN_RISK_SPEAKER`` (not imported: that pulls in every
+# agent and its data libraries at dashboard start-up; a test keeps the two equal).
+LEAN_RISK_SPEAKER = "Lean Research Manager"
+
+# Instrument kinds (dashboard snapshot) with no company fundamentals to analyse:
+# the lean profile skips the fundamentals analyst for them.
+NO_FUNDAMENTALS_KINDS = frozenset({"etf", "fund", "index", "fx", "future"})
+FULL_AGENTS = "dibattito toro/orso · research manager · trader · tre voci di rischio · portfolio manager"
+LEAN_AGENTS = ("dibattito toro/orso · research manager (anche proposta e controllo del rischio) · "
+               "portfolio manager")
 
 STAGES = ("Analisti", "Ricerca", "Trader", "Rischio", "Decisione")
 ANALYST_KEYS = ("market", "sentiment", "news", "fundamentals")
@@ -83,6 +108,7 @@ REPORT_LABELS = {
     "risk_aggressive": "Rischio: voce aggressiva",
     "risk_conservative": "Rischio: voce prudente",
     "risk_neutral": "Rischio: voce neutrale",
+    "risk_review": "Rischio: controllo del research manager",
     "final": "Portfolio manager",
 }
 
@@ -112,6 +138,8 @@ def reports_from_state(state: dict) -> dict[str, str]:
     ):
         if risk.get(source):
             out[key] = risk[source]
+    if risk.get("latest_speaker") == LEAN_RISK_SPEAKER and risk.get("history"):
+        out["risk_review"] = risk["history"]
     if state.get("final_trade_decision"):
         out["final"] = state["final_trade_decision"]
     return out
@@ -121,6 +149,8 @@ def progress(reports: dict[str, str]) -> tuple[int, str]:
     """(index of the stage in progress, Italian label); ``len(STAGES)`` when done."""
     if "final" in reports:
         return len(STAGES), "Decisione presa"
+    if "risk_review" in reports:  # lean pipeline: plan, proposal and risk came in one step
+        return 4, "Il portfolio manager decide"
     if "trader" in reports:
         return 3, "Dibattito sul rischio"
     if "research_manager" in reports:
@@ -196,9 +226,20 @@ def _is_anthropic(config: dict) -> bool:
     return str(config.get("llm_provider", "")).lower() == "anthropic"
 
 
+def graph_asset_type(asset_type: str, kind: str, lean: bool) -> str:
+    """The graph factory's key: ``"fund"`` (no fundamentals) for funds in the lean profile."""
+    if lean and asset_type != "crypto" and kind in NO_FUNDAMENTALS_KINDS:
+        return "fund"
+    return asset_type
+
+
 def config_for_profile(config: dict, profiles: dict[str, dict[str, Any]], profile: str) -> dict:
-    """The agents' configuration for one profile (models change only for Anthropic)."""
+    """The agents' configuration for one profile.
+
+    Models change only for Anthropic; the lean pipeline applies with every provider.
+    """
     cfg = dict(config)
+    cfg["lean_pipeline"] = bool(profiles[profile].get("lean", False))
     if _is_anthropic(config):
         p = profiles[profile]
         cfg["quick_think_llm"] = p["quick_think_llm"]
@@ -220,6 +261,8 @@ def settings_for(config: dict, data_dir: str | os.PathLike,
             "cost_usd": p["cost_usd"] if anthropic else None,
             "minutes": p["minutes"],
             "models": f"{cfg.get('quick_think_llm')} + {cfg.get('deep_think_llm')}",
+            "lean": bool(p.get("lean", False)),
+            "agents": LEAN_AGENTS if p.get("lean") else FULL_AGENTS,
         })
     return {
         "provider": provider,
@@ -256,6 +299,8 @@ class AnalysisRecord:
     asset_type: str
     date: str
     profile: str
+    # Instrument kind from the snapshot (stock, etf, fund, ...); "" for older records.
+    kind: str = ""
     status: str = "queued"  # queued | running | done | error
     stage: str = ""
     step: int = 0
@@ -274,6 +319,8 @@ class AnalysisRecord:
     error: str = ""
     reports: dict = field(default_factory=dict)
     fields: dict = field(default_factory=dict)
+    # Where each fact came from: one entry per provider call (see research_sources).
+    sources: list = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -415,6 +462,7 @@ class Dashboard:
         from tradingagents.agents.utils.memory import TradingMemoryLog
 
         self.memory = TradingMemoryLog(self.config)
+        TRACER.health.bind(self.data_dir / "research" / "provider_health.json")
         self._usage = UsageByModel()
         self._graphs: dict[tuple[str, str], Any] = {}
         self._queue: queue.Queue[AnalysisRecord] = queue.Queue()
@@ -496,6 +544,7 @@ class Dashboard:
             id=f"{now:%Y%m%d-%H%M%S}-{self.store.id_component(t)}",
             ticker=t,
             asset_type=asset_type_for(t),
+            kind=str(snap.get("kind") or ""),
             date=now.date().isoformat(),
             profile=profile,
             started_at=now.isoformat(timespec="seconds"),
@@ -577,12 +626,13 @@ class Dashboard:
             finally:
                 self._queue.task_done()
 
-    def _graph(self, asset_type: str, profile: str) -> Any:
-        key = (asset_type, profile)
+    def _graph(self, asset_type: str, profile: str, kind: str = "") -> Any:
+        graph_type = graph_asset_type(asset_type, kind, bool(self.profiles[profile].get("lean")))
+        key = (graph_type, profile)
         graph = self._graphs.get(key)
         if graph is None:
             graph = self._graphs[key] = self.graph_factory(
-                asset_type, self._config_for(profile), [self._usage]
+                graph_type, self._config_for(profile), [self._usage]
             )
         return graph
 
@@ -592,11 +642,14 @@ class Dashboard:
         self._save(record)
         before = self._usage.snapshot()
         started = time.monotonic()
+        TRACER.begin()
 
         def on_chunk(state: dict) -> None:
             reports = reports_from_state(state)
-            if reports != record.reports:
+            sources = TRACER.entries()
+            if reports != record.reports or len(sources) != len(record.sources):
                 record.reports = reports
+                record.sources = sources
                 record.step, record.stage = progress(reports)
                 self._save(record)
 
@@ -605,7 +658,7 @@ class Dashboard:
         outcome: dict[str, Any] = {"status": "error", "stage": "Errore",
                                    "error": "Analisi interrotta."}
         try:
-            graph = self._graph(record.asset_type, record.profile)
+            graph = self._graph(record.asset_type, record.profile, record.kind)
             final_state, rating = graph.propagate(
                 record.ticker, record.date, asset_type=record.asset_type,
                 position_context=record.position_text, on_chunk=on_chunk,
@@ -620,9 +673,11 @@ class Dashboard:
             logger.exception("analysis %s failed", record.id)
         finally:
             delta = usage_delta(before, self._usage.snapshot())
+            sources = TRACER.end()
             with self._lock:
                 for key, value in outcome.items():
                     setattr(record, key, value)
+                record.sources = sources
                 record.tokens_in = sum(v[0] for v in delta["tokens"].values())
                 record.tokens_out = sum(v[1] for v in delta["tokens"].values())
                 record.cost_usd = estimate_cost_usd(delta["tokens"])

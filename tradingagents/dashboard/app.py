@@ -30,8 +30,8 @@ from tradingagents.market.universe import Watchlists
 logger = logging.getLogger(__name__)
 
 ROUTE_MODULES = ["routes_core", "routes_agents", "routes_ticker", "routes_data", "routes_chart",
-                 "routes_company", "routes_portfolio", "routes_strategies", "routes_screener",
-                 "routes_advisor", "routes_broker"]
+                 "routes_company", "routes_portfolio", "routes_strategies", "routes_backtest", "routes_screener",
+                 "routes_advisor", "routes_broker", "routes_research"]
 
 ADVISOR_MISSING = ("Il consulente non è disponibile in questa installazione: il modulo "
                    "tradingagents.advisor non è presente.")
@@ -105,6 +105,8 @@ class Workspace:
     _profiles: Any = field(default=None, repr=False, compare=False)
     _holdings: Any = field(default=None, repr=False, compare=False)
     _journal: Any = field(default=None, repr=False, compare=False)
+    strategy_report: dict = field(default_factory=dict, compare=False)
+    _saved: Any = field(default=None, repr=False, compare=False)
     _desk: Any = field(default=None, repr=False, compare=False)
     _desk_built: bool = field(default=False, repr=False, compare=False)
 
@@ -115,7 +117,8 @@ class Workspace:
                market_dir: str | os.PathLike | None = None,
                advisor_dir: str | os.PathLike | None = None,
                dashboard_dir: str | os.PathLike | None = None,
-               broker_dir: str | os.PathLike | None = None, token: str | None = None,
+               broker_dir: str | os.PathLike | None = None,
+               strategies_dir: str | os.PathLike | None = None, token: str | None = None,
                graph_factory: Callable[[str, dict, list], Any] | None = None,
                jobs: JobManager | None = None,
                env: Mapping[str, str] | None = None) -> Workspace:
@@ -130,9 +133,16 @@ class Workspace:
             "advisor": Path(advisor_dir) if advisor_dir is not None else paths.advisor_dir(),
             "dashboard": Path(dashboard_dir) if dashboard_dir is not None else paths.dashboard_dir(),
             "broker": Path(broker_dir) if broker_dir is not None else paths.broker_dir(),
+            "strategies": (Path(strategies_dir) if strategies_dir is not None
+                           else paths.strategies_dir()),
         }
         dirs = {k: v.expanduser() for k, v in dirs.items()}
         resolved, notes = resolve_agents_config(config, env=env)
+        from tradingagents.quant import strategies as strategy_rules
+        from tradingagents.quant.user_strategies import ensure_folder
+
+        ensure_folder(dirs["strategies"])
+        report = strategy_rules.load_user_strategies(dirs["strategies"])
         return cls(
             store=MarketStore(dirs["market"], fetcher=fetcher),
             watchlists=Watchlists(dirs["market"]),
@@ -143,6 +153,7 @@ class Workspace:
             graph_factory=graph_factory,
             notes=notes,
             env=env,
+            strategy_report=report,
         )
 
     def _environ(self) -> Mapping[str, str]:
@@ -226,6 +237,25 @@ class Workspace:
                 module = self._advisor_module("journal")
                 self._journal = module.Journal(self.dirs["advisor"])
             return self._journal
+
+    # ------------------------------------------------------------ your strategies
+
+    def saved_strategies(self) -> Any:
+        """The strategies you saved with their parameters and budget (``SavedStrategies``)."""
+        from tradingagents.quant.user_strategies import SavedStrategies
+
+        with self._lock:
+            if self._saved is None:
+                self._saved = SavedStrategies(self.dirs["strategies"])
+            return self._saved
+
+    def reload_strategies(self) -> dict:
+        """Read the files of the strategies folder again; errors are reported, never raised."""
+        from tradingagents.quant import strategies as strategy_rules
+
+        with self._lock:
+            self.strategy_report = strategy_rules.load_user_strategies(self.dirs["strategies"])
+            return self.strategy_report
 
     # ------------------------------------------------------------ the broker
 

@@ -946,9 +946,9 @@ export class TimeChart extends ChartBase {
     this.iso = n > 0 && ISO_RE.test(dates[0]) && ISO_RE.test(dates[n - 1]);
     this.parseCalendar();
 
-    let slot = 0;
     this.paneData = {};
     for (const def of this.paneDefs) {
+      let slot = 0;
       const pd = (data.panes || {})[def.id] || {};
       const series = [];
       for (const raw of pd.series || []) {
@@ -1901,57 +1901,52 @@ export class TimeChart extends ChartBase {
     ctx.restore();
   }
 
+  /**
+   * Candlesticks. When bars are narrower than MIN_CANDLE_PX, neighbouring sessions are merged into one
+   * candle (open of the first, close of the last, highest high, lowest low) so that a five-year or
+   * all-time view still shows real candles instead of collapsing into a line.
+   */
   drawCandles(ctx, s, P, L, lo, hi) {
     const T = this.theme;
     const { plotL, bw, start } = L;
-    if (bw < 1.5) {
-      ctx.fillStyle = s.col;
-      this.columnRects(ctx, s.c, s, P, L, lo, hi, 0.75);
-      return;
-    }
-    if (bw < 3) {
-      ctx.save();
-      ctx.strokeStyle = s.col;
-      ctx.lineWidth = 1.5;
-      ctx.lineJoin = bw >= 1.5 ? "round" : "bevel";
-      ctx.beginPath();
-      this.tracePath(ctx, s.c, s, P, L, lo, hi);
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-    let bodyW = bw >= 5 ? Math.round(bw * 0.7) : 3;
+    const MIN_CANDLE_PX = 6;
+    const g = bw >= MIN_CANDLE_PX ? 1 : Math.ceil(MIN_CANDLE_PX / bw);
+    const slotW = g * bw;
+    let bodyW = slotW >= 7 ? Math.round(slotW * (g === 1 ? 0.7 : 0.62)) : 3;
     if (bodyW % 2 === 0) bodyW -= 1;
     bodyW = Math.max(3, Math.min(bodyW, 25));
     const half = (bodyW - 1) / 2;
     const k = s.k, sub = s.sub, Y = P.y;
     const upW = new Path2D(), dnW = new Path2D(), upB = new Path2D(), dnB = new Path2D(), flat = new Path2D();
-    for (let i = lo; i <= hi; i++) {
-      const o = s.o[i], h = s.h[i], l = s.l[i], c = s.c[i];
-      if (c !== c) continue;
-      const xc = Math.round(plotL + (i + 0.5 - start) * bw) + 0.5;
-      const oo = o === o ? o : c;
-      const hh = h === h ? h : Math.max(oo, c);
-      const ll = l === l ? l : Math.min(oo, c);
-      const yo = Y(oo * k - sub), yc = Y(c * k - sub), yh = Y(hh * k - sub), yl = Y(ll * k - sub);
+    const first = Math.floor(lo / g) * g;
+    for (let b0 = first; b0 <= hi; b0 += g) {
+      const b1 = Math.min(b0 + g - 1, this.n - 1);
+      let oo = NaN, cc = NaN, hh = -Infinity, ll = Infinity;
+      for (let i = Math.max(b0, 0); i <= b1; i++) {
+        const c = s.c[i];
+        if (c !== c) continue;
+        const o = s.o[i] === s.o[i] ? s.o[i] : c;
+        const h = s.h[i] === s.h[i] ? s.h[i] : Math.max(o, c);
+        const l = s.l[i] === s.l[i] ? s.l[i] : Math.min(o, c);
+        if (oo !== oo) oo = o;
+        cc = c;
+        if (h > hh) hh = h;
+        if (l < ll) ll = l;
+      }
+      if (cc !== cc) continue;
+      const xc = Math.round(plotL + ((b0 + b1) / 2 + 0.5 - start) * bw) + 0.5;
+      const yo = Y(oo * k - sub), yc = Y(cc * k - sub), yh = Y(hh * k - sub), yl = Y(ll * k - sub);
       const top = Math.round(Math.min(yo, yc)), bot = Math.round(Math.max(yo, yc));
-      const up = c >= oo;
+      const up = cc >= oo;
       const wick = up ? upW : dnW;
-      if (yh < top) {
-        wick.moveTo(xc, yh);
-        wick.lineTo(xc, top);
-      }
-      if (yl > bot) {
-        wick.moveTo(xc, bot);
-        wick.lineTo(xc, yl);
-      }
+      wick.moveTo(xc, yh);
+      wick.lineTo(xc, yl);
       const bx = xc - 0.5 - half;
       if (bot - top < 2) {
         flat.moveTo(bx, top + 0.5);
         flat.lineTo(bx + bodyW, top + 0.5);
-        // a doji keeps its direction in the hover read-out; on the chart it is a flat dash
       } else if (up) {
-        upB.rect(bx + 0.5, top + 0.5, bodyW - 1, bot - top - 1);
+        upB.rect(bx, top, bodyW, bot - top);
       } else {
         dnB.rect(bx, top, bodyW, bot - top);
       }
@@ -1959,13 +1954,12 @@ export class TimeChart extends ChartBase {
     ctx.save();
     ctx.lineWidth = 1;
     ctx.strokeStyle = T.up;
+    ctx.fillStyle = T.up;
     ctx.stroke(upW);
-    ctx.fillStyle = T.surface;
     ctx.fill(upB);
-    ctx.stroke(upB);
     ctx.strokeStyle = T.down;
-    ctx.stroke(dnW);
     ctx.fillStyle = T.down;
+    ctx.stroke(dnW);
     ctx.fill(dnB);
     ctx.strokeStyle = T["text-2"];
     ctx.stroke(flat);

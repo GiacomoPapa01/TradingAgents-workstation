@@ -62,9 +62,11 @@ class Strategy:
     scope: str
     params: tuple[Param, ...]
     build: Callable[..., pd.DataFrame] = field(repr=False, compare=False)
+    source: str = ""          # "" for the built-in rules, the file name for a user's own strategy
 
 
 STRATEGIES: dict[str, Strategy] = {}
+_LOADING: list[str] = []      # file being imported by ``load_user_strategies`` (a stack)
 
 
 # --------------------------------------------------------------------------- validation
@@ -150,7 +152,13 @@ def _register(key: str, label: str, description: str, scope: str, params: tuple[
             return fn(prices, **resolved)
 
         build.__name__ = f"build_{key}"
-        spec = Strategy(key, label, description, scope, params, build)
+        if scope not in ("single", "multi"):
+            raise ValueError(f"Strategia «{key}»: scope deve essere 'single' o 'multi'.")
+        source = _LOADING[-1] if _LOADING else ""
+        if key in STRATEGIES:
+            raise ValueError(f"Strategia «{key}»: esiste già una regola con questo nome interno; "
+                             "scegline un altro.")
+        spec = Strategy(key, label, description, scope, params, build, source)
         STRATEGIES[key] = spec
         if cross is not None:
             _CROSS[key] = cross
@@ -163,6 +171,62 @@ def _cross_check(key: str, resolved: dict, prices: pd.DataFrame) -> None:
     check = _CROSS.get(key)
     if check is not None:
         check(resolved, prices)
+
+
+def strategy(key: str, label: str, description: str, scope: str = "multi",
+             params: tuple[Param, ...] = (),
+             cross: Callable[[dict, pd.DataFrame], None] | None = None):
+    """Decorator for your own strategy file: register ``fn(prices, **params)`` under ``key``.
+
+    ``fn`` receives a table of adjusted closes (one row per day, one column per ticker) and
+    returns the target weights: a table with the same columns whose rows are the decision
+    days, weights between 0 and 1 and every row summing to at most 1 (the rest stays in
+    cash). A decision on day ``t`` may only use prices up to ``t``; the backtest executes it
+    one day later. Write a row only when the target changes (see ``decisions``).
+    """
+    if not isinstance(key, str) or not key.replace("_", "").isalnum() or not key[:1].isalpha():
+        raise ValueError(f"Il nome interno «{key}» deve essere fatto di lettere, numeri e _.")
+    return _register(key, label, description, scope, tuple(params), cross)
+
+
+def load_user_strategies(folder: Any) -> dict[str, Any]:
+    """Import every ``*.py`` in ``folder`` (files starting with ``_`` are skipped) and report.
+
+    Calling it again re-reads the files, so an edited strategy is picked up without
+    restarting. One broken file never stops the others: its error is returned in ``errors``.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    folder = Path(folder)
+    for key in [k for k, v in STRATEGIES.items() if v.source]:
+        del STRATEGIES[key]
+    loaded: list[str] = []
+    errors: list[dict] = []
+    if not folder.is_dir():
+        return {"folder": str(folder), "loaded": loaded, "errors": errors}
+    for path in sorted(folder.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        before = set(STRATEGIES)
+        _LOADING.append(path.name)
+        try:
+            spec = importlib.util.spec_from_file_location(f"ta_user_strategy_{path.stem}", path)
+            if spec is None or spec.loader is None:
+                raise ImportError("file non importabile")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            added = sorted(set(STRATEGIES) - before)
+            if not added:
+                raise ValueError("il file non registra nessuna strategia (manca @strategy(...))")
+            loaded.extend(added)
+        except Exception as exc:                 # a broken file must not stop the dashboard
+            for key in set(STRATEGIES) - before:
+                del STRATEGIES[key]
+            errors.append({"file": path.name, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            _LOADING.pop()
+    return {"folder": str(folder), "loaded": loaded, "errors": errors}
 
 
 # --------------------------------------------------------------------------- target helpers
@@ -216,6 +280,10 @@ def _decisions(prices: pd.DataFrame, positions: np.ndarray,
     frame = pd.DataFrame(np.vstack([r[1] for r in rows]), index=pd.DatetimeIndex([r[0] for r in rows]),
                          columns=prices.columns)
     return _emit(frame, keep_all=keep_all)
+
+
+decisions = _decisions            # public names for strategy files
+period_ends = _period_ends
 
 
 # --------------------------------------------------------------------------- single-asset rules
@@ -527,6 +595,7 @@ def describe() -> list[dict]:
             "label": s.label,
             "description": s.description,
             "scope": s.scope,
+            "source": s.source,
             "params": [
                 {"name": p.name, "label": p.label, "default": p.default, "min": p.min,
                  "max": p.max, "step": p.step, "choices": list(p.choices)}
@@ -535,6 +604,11 @@ def describe() -> list[dict]:
         })
         for s in STRATEGIES.values()
     ]
+
+
+def resolve_params(key: str, params: Mapping | None = None) -> dict:
+    """The parameters of strategy ``key`` with defaults filled in and every value checked."""
+    return _resolve(_get(key), params)
 
 
 def build_targets(key: str, prices: pd.DataFrame, **params) -> pd.DataFrame:

@@ -10,15 +10,28 @@ import * as glossary from "./glossary.js";
 import * as ui from "./ui.js";
 
 export const PAGES = [
-  { key: "titolo", title: "Titolo", ticker: true },
-  { key: "grafici", title: "Grafici", ticker: true },
-  { key: "azienda", title: "Azienda", ticker: true },
-  { key: "portafoglio", title: "Portafoglio" },
-  { key: "strategie", title: "Strategie" },
-  { key: "screener", title: "Screener" },
-  { key: "dati", title: "Dati" },
-  { key: "consulente", title: "Consulente" },
-  { key: "etoro", title: "eToro" },
+  { key: "titolo", title: "Titolo", sub: "Scheda", ticker: true },
+  { key: "grafici", title: "Grafici", sub: "Grafici", ticker: true },
+  { key: "azienda", title: "Azienda", sub: "Azienda", ticker: true },
+  { key: "screener", title: "Screener", sub: "Screener" },
+  { key: "strategie", title: "Strategie", sub: "Le mie strategie" },
+  { key: "backtest", title: "Backtest", sub: "Backtest" },
+  { key: "etoro", title: "eToro", sub: "Conto eToro" },
+  { key: "portafoglio", title: "Portafoglio", sub: "Simulazioni" },
+  { key: "consulente", title: "Consulente", sub: "Consulente" },
+  { key: "ricerca", title: "Ricerca AI", sub: "Ricerca" },
+  { key: "archivio", title: "Archivio", sub: "Archivio" },
+  { key: "fonti", title: "Fonti dati", sub: "Fonti dati" },
+  { key: "agenti", title: "Agenti", sub: "Agenti" },
+  { key: "dati", title: "Dati", sub: "Dati" },
+];
+/** The top menu: five entries, each with the pages it groups (shown as a second row of links). */
+export const GROUPS = [
+  { key: "mercato", title: "Mercato", pages: ["titolo", "grafici", "azienda", "screener"] },
+  { key: "strategie", title: "Strategie", pages: ["backtest", "strategie"] },
+  { key: "portafoglio", title: "Portafoglio", pages: ["etoro", "portafoglio", "consulente"] },
+  { key: "ricerca", title: "Ricerca AI", pages: ["ricerca", "archivio", "fonti"] },
+  { key: "dati", title: "Dati", pages: ["dati"] },
 ];
 const PAGE_KEYS = new Set(PAGES.map((p) => p.key));
 const DEFAULT_PAGE = "titolo";
@@ -194,13 +207,26 @@ function setupSearch() {
   ui.render(host, box);
 }
 
+function pageHref(key) {
+  const page = PAGES.find((p) => p.key === key);
+  return buildHash(key, page && page.ticker && state.ticker ? [state.ticker] : []);
+}
+
 function updateNav(pageKey) {
-  for (const a of document.querySelectorAll("#nav-list a[data-page]")) {
-    const key = a.dataset.page;
-    const page = PAGES.find((p) => p.key === key);
-    a.setAttribute("href", buildHash(key, page && page.ticker && state.ticker ? [state.ticker] : []));
-    if (key === pageKey) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
+  const list = document.getElementById("nav-list");
+  const sub = document.getElementById("subnav-list");
+  const group = GROUPS.find((g) => g.pages.includes(pageKey));
+  if (list) {
+    ui.render(list, GROUPS.map((g) => ui.h("li", null, ui.h("a", {
+      href: pageHref(g.pages[0]), "data-group": g.key, ...(g === group ? { "aria-current": "page" } : {}),
+    }, g.title))));
+  }
+  if (sub) {
+    const links = group && group.pages.length > 1 ? group.pages : [];
+    ui.render(sub, links.map((key) => ui.h("li", null, ui.h("a", {
+      href: pageHref(key), "data-page": key, ...(key === pageKey ? { "aria-current": "page" } : {}),
+    }, PAGES.find((p) => p.key === key).sub))));
+    sub.parentElement.classList.toggle("hidden", links.length === 0);
   }
 }
 

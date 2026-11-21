@@ -69,7 +69,8 @@ def test_create_builds_the_stores_on_the_given_folders(tmp_path):
     assert isinstance(ws.watchlists, Watchlists) and isinstance(ws.jobs, JobManager)
     assert ws.token == TOKEN
     assert ws.dirs == {"market": tmp_path / "market", "advisor": tmp_path / "advisor",
-                       "dashboard": tmp_path / "dashboard", "broker": tmp_path / "broker"}
+                       "dashboard": tmp_path / "dashboard", "broker": tmp_path / "broker",
+                       "strategies": tmp_path / "strategies"}
     assert ws.config["llm_provider"] == "anthropic" and ws.config["output_language"] == "Italian"
     # Nothing is created until it is used.
     assert not (tmp_path / "dashboard").exists() and ws._agents is None
@@ -114,7 +115,7 @@ def test_agents_without_a_key_raise_503_but_the_archive_stays_readable(tmp_path,
     assert ws.agents(require_key=False).recent() == []
     features = ws.features()["agents"]
     assert features["available"] is False and features["key_env"] == "ANTHROPIC_API_KEY"
-    assert features["profiles"] == ["completa", "rapida"]
+    assert features["profiles"] == ["completa", "rapida", "snella"]
     ws.close()
 
 

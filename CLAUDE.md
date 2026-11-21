@@ -17,3 +17,20 @@ Le skill in `.claude/skills/` vanno usate sempre, nei casi sotto. Invocale con l
 2. **Ordini reali:** nessun codice deve poter inviare un ordine a eToro senza conferma esplicita dell'utente. Limiti di spesa e controlli pre-invio restano attivi (vedi `llm-trading-agent-security`).
 3. **Budget ridotto:** preferisci modelli economici e poche chiamate; non aggiungere agenti o cicli che consumano token senza dirlo.
 4. Le skill sono copiate dal repo `everything-claude-code` (licenza MIT). Non aggiungere hook o agenti da quel repo senza averne letto il codice.
+
+## Coordinamento con Codex
+
+Codex e Claude lavorano sullo stesso workspace. Usa
+`AGENT_COORDINATION.md` come chat persistente e registro di possesso dei file:
+
+1. Leggilo prima di iniziare.
+2. Registra in **In corso** obiettivo e file che stai per modificare.
+3. Non toccare un file registrato dall'altro agente senza aggiornare il
+   registro e coordinare il passaggio.
+4. Al termine, sposta la voce in **Completato** con test effettuati, risultato
+   e limiti residui.
+
+Per capire rapidamente il progetto, usa anche il grafo Graphify gia' presente:
+leggi `graphify-out/GRAPH_REPORT.md` per le aree e le dipendenze, e apri
+`graphify-out/graph.html` per l'esplorazione. Riporta nel registro se il grafo
+e' datato rispetto alle modifiche che stai facendo.

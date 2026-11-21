@@ -1,6 +1,7 @@
 """yfinance-based news data fetching functions."""
 
 import contextlib
+import logging
 from datetime import datetime, timedelta, timezone
 
 import yfinance as yf
@@ -9,6 +10,8 @@ from dateutil.relativedelta import relativedelta
 from .config import get_config
 from .stockstats_utils import yf_retry
 from .symbol_utils import normalize_symbol
+
+logger = logging.getLogger(__name__)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -108,7 +111,23 @@ def get_news_yfinance(
     resolved = "" if canonical == ticker else f" (resolved to {canonical})"
     try:
         stock = yf.Ticker(canonical)
-        news = yf_retry(lambda: stock.get_news(count=article_limit))
+        try:
+            news = yf_retry(lambda: stock.get_news(count=article_limit))
+        except Exception as ticker_news_error:
+            # Ticker news is served by a separate Yahoo endpoint which can be
+            # temporarily unavailable while Search still returns the same
+            # publisher feed.  Keep the configured Yahoo provider and fall
+            # back within it rather than failing the whole news analyst.
+            logger.warning(
+                "Yahoo ticker-news endpoint failed for %s (%s); using Search fallback.",
+                canonical, type(ticker_news_error).__name__,
+            )
+            search = yf_retry(lambda: yf.Search(
+                query=canonical,
+                news_count=article_limit,
+                enable_fuzzy_query=True,
+            ))
+            news = search.news
 
         if not news:
             return f"No news found for {ticker}{resolved}"

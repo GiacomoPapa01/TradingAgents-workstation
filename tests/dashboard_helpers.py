@@ -463,6 +463,7 @@ def make_workspace(tmp_path, **overrides: Any) -> Workspace:
         "advisor_dir": tmp_path / "advisor",
         "dashboard_dir": tmp_path / "dashboard",
         "broker_dir": tmp_path / "broker",
+        "strategies_dir": tmp_path / "strategies",
         "token": TOKEN,
         "graph_factory": fake_graph_factory(),
         "env": safe_env(),

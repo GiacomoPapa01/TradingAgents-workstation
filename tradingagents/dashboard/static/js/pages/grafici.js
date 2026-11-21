@@ -1,10 +1,14 @@
-// Page "grafici": the whole price history of an instrument with indicators, comparisons and events.
-import { askTicker, csvDownload, loadInto, tickerFrom, tickerLinks } from "../pagekit.js";
+// Page "grafici": the whole price history of an instrument with indicators and comparisons.
+import { askTicker, loadInto, tickerFrom, tickerLinks } from "../pagekit.js";
 
 export const meta = { key: "grafici", title: "Grafici" };
 
 const DEFAULT_IND = "sma:50,sma:200";
 const COMPARE_MAX = 6;
+// Overlay lines on the price pane: warm/cool tones that stay apart from the green/red candles.
+const OVERLAY_COLORS = ["s4", "s7", "s1", "s5", "s2", "s3"];
+const SERIES_NAMES = { adx: "ADX", plus_di: "+DI", minus_di: "−DI", macd: "MACD", signal: "Segnale", k: "%K", d: "%D", hist: "Istogramma" };
+const SERIES_COLORS = { plus_di: "up", minus_di: "down", signal: "s2", d: "s2" };
 
 function parseInd(text) {
   return String(text || "").split(",").map((t) => t.trim()).filter(Boolean);
@@ -23,11 +27,10 @@ export async function mount(root, ctx) {
   const st = {
     range: q.get("range") || "5A",
     type: q.get("tipo") === "linea" ? "linea" : "candele",
-    scale: q.get("scala") === "log" ? "log" : "lin",
     total: q.get("totale") === "1",
     ind: parseInd(q.has("ind") ? q.get("ind") : DEFAULT_IND),
     cmp: parseInd(q.get("cmp")).map((t) => t.toUpperCase()).slice(0, COMPARE_MAX),
-    events: new Set(parseInd(q.has("eventi") ? q.get("eventi") : "div,utili")),
+    events: new Set(parseInd(q.has("eventi") ? q.get("eventi") : "")),
     drawdown: q.get("dd") === "1",
   };
   let registry = [];
@@ -39,12 +42,11 @@ export async function mount(root, ctx) {
   const toolbar = ui.h("div", { class: "stack" });
   const chartBox = ui.h("div", { class: "chart-host" });
   const statsBox = ui.h("div");
-  const below = ui.h("div");
   ui.render(root, ui.h("div", { class: "page" }, head,
-    ui.card({ body: ui.h("div", { class: "stack" }, toolbar, chartBox, statsBox) }), below));
+    ui.card({ body: ui.h("div", { class: "stack" }, toolbar, chartBox, statsBox) })));
 
   const save = () => ctx.setQuery({
-    range: st.range, tipo: st.type, scala: st.scale, totale: st.total ? "1" : null,
+    range: st.range, tipo: st.type, totale: st.total ? "1" : null,
     ind: st.ind.join(","), cmp: st.cmp.join(",") || null, eventi: [...st.events].join(","),
     dd: st.drawdown ? "1" : null,
   });
@@ -87,7 +89,6 @@ export async function mount(root, ctx) {
     ui.render(toolbar,
       ui.h("div", { class: "row spread" },
         seg([["candele", "Candele"], ["linea", "Linea"]], st.cmp.length ? "linea" : st.type, (v) => { st.type = v; save(); draw(); }),
-        seg([["lin", "Scala lineare"], ["log", "Scala logaritmica"]], st.scale, (v) => { st.scale = v; save(); draw(); }),
         ui.h("label", { class: "row small", title: "Usa i prezzi rettificati: i dividendi si considerano reinvestiti." },
           ui.h("input", { type: "checkbox", checked: st.total, onChange: (e) => { st.total = e.target.checked; save(); draw(); } }), ui.term("prezzo_rettificato", "Rendimento totale")),
         ui.h("label", { class: "row small" },
@@ -152,39 +153,49 @@ export async function mount(root, ctx) {
       priceSeries.push({ type: "line", values: st.total ? o.adj_close : o.close, name: st.total ? "Prezzo rettificato" : "Chiusura", width: 2 });
     }
     if (!comparing) {
+      let slot = 0;
+      const nextColor = () => OVERLAY_COLORS[slot++ % OVERLAY_COLORS.length];
       for (const ind of overlays) {
         const out = ind.outputs;
         const label = indLabel([ind.key, ...Object.values(ind.params)].join(":"));
+        const color = nextColor();
         if (out.upper && out.lower) {
-          priceSeries.push({ type: "band", upper: out.upper, lower: out.lower, name: label });
-          if (out.mid) priceSeries.push({ type: "line", values: out.mid, name: label + " (centro)", width: 1 });
+          priceSeries.push({ type: "band", upper: out.upper, lower: out.lower, name: label, color, opacity: 0.08 });
+          if (out.mid) priceSeries.push({ type: "line", values: out.mid, name: label + " (centro)", width: 1, color, dash: [4, 3] });
         } else {
-          for (const [name, values] of Object.entries(out)) priceSeries.push({ type: "line", values, name: Object.keys(out).length > 1 ? `${label} ${name}` : label, width: 1.5 });
+          for (const [name, values] of Object.entries(out)) priceSeries.push({ type: "line", values, name: Object.keys(out).length > 1 ? `${label} ${name}` : label, width: 1.6, color });
         }
       }
     }
+    // Volume bars take the colour of their session: green when it closed up, red when it closed down.
+    const volumeColors = o.close.map((c, i) => (c >= (o.open[i] ?? c) ? "up" : "down"));
     const paneData = {
       price: { series: priceSeries, format: comparing ? undefined : money },
-      volume: { series: [{ type: "bars", values: o.volume, name: "Volume" }], format: (v) => fmt.big(v) },
+      volume: { series: [{ type: "bars", values: o.volume, name: "Volume", colors: volumeColors, opacity: 0.55 }], format: (v) => fmt.big(v) },
     };
     own.forEach((ind, i) => {
       const label = indLabel([ind.key, ...Object.values(ind.params)].join(":"));
-      const series = Object.entries(ind.outputs).map(([name, values]) =>
-        (name === "hist" ? { type: "bars", values, name: "Istogramma" } : { type: "line", values, name: Object.keys(ind.outputs).length > 1 ? name : label, width: 1.5 }));
-      const pane = { series };
+      const entries = Object.entries(ind.outputs);
+      let slot = 0;
+      const series = entries.map(([name, values]) => {
+        if (name === "hist") return { type: "bars", values, name: SERIES_NAMES[name], colors: values.map((v) => (v >= 0 ? "up" : "down")), opacity: 0.6 };
+        const color = SERIES_COLORS[name] || ["s1", "s4", "s7"][slot++ % 3];
+        return { type: "line", values, name: entries.length > 1 ? (SERIES_NAMES[name] || name) : label, width: 1.6, color };
+      });
+      const pane = { series, title: label };
       if (ind.key === "rsi") { pane.guides = [30, 70]; pane.range = [0, 100]; }
       if (ind.key === "stochastic") { pane.guides = [20, 80]; pane.range = [0, 100]; }
+      if (ind.key === "adx") pane.guides = [25];
       if (ind.key === "realized_volatility" || ind.key === "roc") pane.format = "pct";
       paneData["ind" + i] = pane;
     });
     if (st.drawdown) paneData.dd = { series: [{ type: "area", values: data.drawdown, name: "Distanza dal massimo", color: "s8" }], format: "pct" };
     chart = new charts.TimeChart(chartBox, {
-      height: 420 + own.length * 110 + (st.drawdown ? 100 : 0), panes, preset: st.range,
-      scale: st.scale === "log" ? "log" : "linear", mode: comparing ? "percent" : "price",
+      height: 480 + own.length * 120 + (st.drawdown ? 110 : 0), panes, preset: st.range,
+      scale: "linear", mode: comparing ? "percent" : "price",
       label: `Storico di ${ticker} (${data.name}) dal ${fmt.date(data.dates[0])} al ${fmt.date(data.dates[data.dates.length - 1])}. Il pulsante Tabella mostra gli stessi dati.`,
     });
     chart.setData({ dates: data.dates, panes: paneData, markers: comparing ? [] : markers() });
-    if (st.scale === "log") chart.setScale("log");
     if (comparing) chart.setMode("percent");
     chart.setPreset(st.range);
     chart.on("range", (r) => {
@@ -216,38 +227,6 @@ export async function mount(root, ctx) {
     }
   }
 
-  function drawBelow() {
-    const ev = data.events || {};
-    const eventRows = [
-      ...(ev.dividends || []).map((d) => ({ date: d.date, what: "Dividendo", detail: fmt.money(d.amount, data.currency) })),
-      ...(ev.splits || []).map((s) => ({ date: s.date, what: "Frazionamento", detail: `${fmt.num(s.ratio, 2)} a 1` })),
-      ...(ev.earnings || []).map((e) => ({ date: e.date, what: "Risultati trimestrali", detail: [e.eps_reported !== null && e.eps_reported !== undefined ? `utile per azione ${fmt.num(e.eps_reported, 2)}` : "in calendario", e.surprise_pct !== null && e.surprise_pct !== undefined ? `sorpresa ${fmt.pct(e.surprise_pct, { signed: true })}` : ""].filter(Boolean).join(", ") })),
-    ].sort((a, b) => (a.date < b.date ? 1 : -1));
-    const o = data.ohlcv;
-    const last = Math.max(0, data.dates.length - 250);
-    const priceRows = data.dates.slice(last).map((d, i) => ({ date: d, open: o.open[last + i], high: o.high[last + i], low: o.low[last + i], close: o.close[last + i], volume: o.volume[last + i] })).reverse();
-    const priceCols = [
-      { key: "date", label: "Data", format: (v) => fmt.date(v) },
-      { key: "open", label: "Apertura", num: true, format: (v) => fmt.num(v, 2) },
-      { key: "high", label: "Massimo", num: true, format: (v) => fmt.num(v, 2) },
-      { key: "low", label: "Minimo", num: true, format: (v) => fmt.num(v, 2) },
-      { key: "close", label: "Chiusura", num: true, format: (v) => fmt.num(v, 2) },
-      { key: "volume", label: "Volume", num: true, format: (v) => fmt.big(v) },
-    ];
-    ui.render(below, ui.card({ body: ui.tabs([
-      { key: "eventi", label: `Eventi (${eventRows.length})`, render: (panel) => void ui.render(panel, ui.table({
-        columns: [{ key: "date", label: "Data", format: (v) => fmt.date(v) }, { key: "what", label: "Evento" }, { key: "detail", label: "Dettaglio" }],
-        rows: eventRows, sort: { key: "date", dir: "desc" }, maxHeight: 420, empty: "Nessun dividendo, frazionamento o risultato trimestrale nel periodo caricato.",
-      })) },
-      { key: "dati", label: "Dati", render: (panel) => void ui.render(panel,
-        ui.h("div", { class: "row spread" }, ui.h("span", { class: "small muted" }, "Ultime 250 sedute. Il file contiene tutto lo storico caricato."),
-          ui.button("Scarica CSV", { small: true, onClick: () => csvDownload(`${ticker}-prezzi.csv`,
-            [{ key: "date", label: "data" }, { key: "open", label: "apertura" }, { key: "high", label: "massimo" }, { key: "low", label: "minimo" }, { key: "close", label: "chiusura" }, { key: "adj", label: "chiusura_rettificata" }, { key: "volume", label: "volume" }],
-            data.dates.map((d, i) => ({ date: d, open: o.open[i], high: o.high[i], low: o.low[i], close: o.close[i], adj: o.adj_close[i], volume: o.volume[i] }))) })),
-        ui.table({ columns: priceCols, rows: priceRows, maxHeight: 420 })) },
-    ]) }));
-  }
-
   async function reload() {
     await loadInto(chartBox, ctx, async () => {
       if (!registry.length) registry = (await api.get("/api/chart/indicators", undefined, { signal: ctx.signal })).indicators;
@@ -257,7 +236,6 @@ export async function mount(root, ctx) {
       const sub = head.querySelector(".subtitle");
       if (sub) sub.textContent = `${data.name} · prezzi in ${data.currency} · storico dal ${fmt.date(data.first_date)} al ${fmt.date(data.last_date)}`;
       draw();
-      drawBelow();
     }, { ticker });
   }
 

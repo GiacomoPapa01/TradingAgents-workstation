@@ -26,7 +26,7 @@ def test_meta_reports_version_features_directories_and_currency(ws, tmp_path, mo
         status, meta, _ = call(base, "GET", "/api/meta")
     assert status == 200 and meta["app"] == "TradingAgents" and meta["version"]
     assert meta["directories"]["market"] == str(tmp_path / "market")
-    assert set(meta["directories"]) == {"market", "advisor", "dashboard", "broker"}
+    assert set(meta["directories"]) == {"market", "advisor", "dashboard", "broker", "strategies"}
     assert meta["features"]["agents"]["available"] is True
     assert meta["features"]["advisor"]["available"] is False
     assert {"configured", "environment", "real_trading_allowed"} <= set(meta["features"]["etoro"])

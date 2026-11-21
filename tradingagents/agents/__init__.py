@@ -5,6 +5,7 @@ from .analysts.sentiment_analyst import (
     create_sentiment_analyst,
     create_social_media_analyst,  # deprecated alias kept for back-compat
 )
+from .managers.lean_manager import create_lean_research_manager
 from .managers.portfolio_manager import create_portfolio_manager
 from .managers.research_manager import create_research_manager
 from .researchers.bear_researcher import create_bear_researcher
@@ -24,6 +25,7 @@ __all__ = [
     "create_bear_researcher",
     "create_bull_researcher",
     "create_research_manager",
+    "create_lean_research_manager",
     "create_fundamentals_analyst",
     "create_market_analyst",
     "create_neutral_debator",
