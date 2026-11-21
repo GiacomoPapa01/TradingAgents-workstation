@@ -225,3 +225,7 @@ reports/
 
 # Backtest outputs (scripts/backtest.py)
 backtests/
+
+# Profiler dump and regenerable graphify cache
+prof.out
+graphify-out/cache/
