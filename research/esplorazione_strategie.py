@@ -29,6 +29,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import costi_etoro as ce
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -56,14 +57,14 @@ def kind(t: str) -> str:
 
 
 def round_trip_cost(t: str) -> float:
-    """Costo di entrata + uscita come frazione del nozionale (tabella eToro di quant/costs.py)."""
-    spread = 0.0002
+    """Costo di entrata + uscita come frazione del nozionale (modello di costi_etoro.py).
+
+    Gli ETF di questa lista sono tutti americani: per un cliente UE passano come CFD
+    (0,15% per lato). La prima versione usava lo 0,04%, troppo poco.
+    """
     k = kind(t)
-    if k == "crypto":
-        return 2 * (0.01 + spread)
-    if k == "etf":
-        return 2 * spread
-    return 2 * spread + 2 * 1.0 / TRADE_SIZE_USD
+    cls = {"crypto": "cripto", "etf": "etf_usa_cfd"}.get(k, "azioni_usa")
+    return ce.round_trip(cls, TRADE_SIZE_USD)
 
 
 def days_per_year(t: str) -> int:
@@ -180,8 +181,10 @@ def stats(tr: pd.DataFrame) -> dict:
     }
 
 
-def strategies(df: pd.DataFrame, t: str) -> dict[str, pd.DataFrame]:
-    cost = round_trip_cost(t)
+def strategies(df: pd.DataFrame, t: str | None = None,
+               cost: float | None = None) -> dict[str, pd.DataFrame]:
+    """Le cinque regole; il costo di un giro si passa esplicito o si ricava dal ticker."""
+    cost = round_trip_cost(t) if cost is None else cost
     c = df["Close"]
     up = c > df["SMA200"]
     out = {}

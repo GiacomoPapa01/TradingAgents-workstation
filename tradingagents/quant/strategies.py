@@ -400,6 +400,64 @@ def _build_donchian(prices: pd.DataFrame, entry: int, exit: int) -> pd.DataFrame
     return _sleeves(prices, _signal_donchian, entry=entry, exit=exit)
 
 
+def _signal_bollinger_bounce(close: pd.Series, bb_period: int, bb_width: float,
+                             trend_period: int, exit_period: int, max_hold: int) -> pd.Series:
+    """Buy when the close drops below the lower Bollinger band while the trend is up.
+
+    Exit when the close returns above the mid-band (SMA of *exit_period*), or after
+    *max_hold* bars.  The trend filter requires the close to be above the SMA of
+    *trend_period* days.  This is rule C from the strategy research document.
+    """
+    bb = ind.bollinger(close, bb_period, bb_width)
+    trend_up = close > ind.sma(close, trend_period)
+    enter = ((close < bb["lower"]) & trend_up).to_numpy()
+    mid = ind.sma(close, exit_period).to_numpy()
+    c = close.to_numpy()
+    out = np.zeros(len(enter))
+    on = False
+    bars = 0
+    for i in range(len(enter)):
+        if on:
+            bars += 1
+            if (np.isfinite(mid[i]) and c[i] > mid[i]) or bars >= max_hold:
+                on = False
+            else:
+                out[i] = 1.0
+        elif enter[i]:
+            on = True
+            bars = 0
+            out[i] = 1.0
+    return pd.Series(out, index=close.index)
+
+
+def _check_bollinger_bounce(p: dict, prices: pd.DataFrame) -> None:
+    if p["exit_period"] > p["trend_period"]:
+        raise ValueError("Il periodo della media di uscita (exit_period) deve essere minore o uguale "
+                         f"al periodo del trend: ricevuti exit_period={p['exit_period']} e "
+                         f"trend_period={p['trend_period']}.")
+
+
+@_register(
+    "bollinger_bounce", "Rimbalzo di Bollinger nel trend",
+    "Compra quando il prezzo scende sotto la banda di Bollinger inferiore, purché il trend sia "
+    "positivo (prezzo sopra la media lunga). Vende quando il prezzo torna sopra la media di uscita "
+    "o dopo un numero massimo di giorni. È la regola che nella ricerca ha mostrato i risultati "
+    "più stabili sugli ETF UCITS europei: 69% di trade vincenti, +0,33% oltre il mercato, "
+    "positiva in entrambi i periodi 2012-2020 e 2021-2026.",
+    "single",
+    (Param("bb_period", "Giorni delle bande di Bollinger", 20, 5, 100, 1),
+     Param("bb_width", "Ampiezza delle bande (deviazioni standard)", 2.0, 1.0, 4.0, 0.1),
+     Param("trend_period", "Giorni della media di trend", 200, 50, 400, 1),
+     Param("exit_period", "Giorni della media di uscita", 20, 5, 200, 1),
+     Param("max_hold", "Giorni massimi in posizione", 15, 3, 60, 1)),
+    _check_bollinger_bounce,
+)
+def _build_bollinger_bounce(prices: pd.DataFrame, bb_period: int, bb_width: float,
+                            trend_period: int, exit_period: int, max_hold: int) -> pd.DataFrame:
+    return _sleeves(prices, _signal_bollinger_bounce, bb_period=bb_period, bb_width=bb_width,
+                    trend_period=trend_period, exit_period=exit_period, max_hold=max_hold)
+
+
 def _signal_vol_target(close: pd.Series, target: float, window: int, band: float) -> pd.Series:
     vol = ind.realized_volatility(close, n=window).to_numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
