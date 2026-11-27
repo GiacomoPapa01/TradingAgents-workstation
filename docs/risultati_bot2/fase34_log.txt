@@ -1,0 +1,24 @@
+[     0 s] 1/8 verifica hash del protocollo e dell'istantanea, griglia (34 + N = 78)
+[     0 s] 2/8 controlli di costruzione CC1-CC3 (condizione G1)
+[     0 s]     CC1: k=2.0001 dA=+0.8725pt dB=-0.0254pt OK; CC2: k=1.0000 dA=-0.0103pt dB=-0.0176pt OK; CC3: k=0.5750 dA=-0.8510pt dB=+1.1294pt OK
+[     0 s]     G1 verde: da qui si calcolano le strategie
+[     0 s] 3/8 34 configurazioni, M1, costi base
+[     5 s] 4/8 50 prove del 27/11 e serie attive delle 78 prove
+[    11 s] 5/8 costi di stress (P3)
+[    15 s] 6/8 giorni di decisione 3, 7, 11, 15 (P4)
+[    31 s] 7/8 walk-forward, P1-P6, DSR
+[    34 s]     famiglia A: fatta
+[    36 s]     famiglia B: fatta
+[    38 s]     famiglia D: fatta
+[    40 s]     famiglia E: fatta
+[    40 s]     famiglia H: fatta
+[    40 s] 8/8 G2, finaliste, regola di arresto
+Esiti per famiglia:
+  A: candidata non promossa (DSR 0.1937, mancano: P2, P5, P6)
+  B: candidata non promossa (DSR 0.1460, mancano: P2, P5, P6)
+  D: candidata non promossa (DSR 0.4652, mancano: P2, P5)
+  E: candidata non promossa (DSR 0.2923, mancano: P2, P5, P6)
+  H: scartata (DSR 0.0012, mancano: P1a, P1b, P2, P3, P4, P5, P6)
+G1 SI, G2 SI; finaliste: nessuna; arresto: nessuna famiglia soddisfa P1-P6: risultato nullo da scrivere in docs/RESEARCH_<data>_bot2.md; l'holdout resta intatto
+Scritti C:\Users\gaiak\.tradingagents\ricerca\bot2\fase34_tabelle.md e C:\Users\gaiak\.tradingagents\ricerca\bot2\fase34_numeri.json in 40 s. Holdout non aperto.
+exit=0
