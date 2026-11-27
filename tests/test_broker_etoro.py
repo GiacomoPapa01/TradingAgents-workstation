@@ -594,8 +594,8 @@ def test_close_body_uses_the_documented_spelling(environment, field):
 @pytest.mark.unit
 @pytest.mark.parametrize("change", [
     {"leverage": 2},
-    {"stopLossRate": 1.0},
-    {"takeProfitRate": 9.0},
+    {"stopLossRate": 1.0, "stopLossType": "trailing"},  # fixed SL/TP are allowed since the bot spec 9.4
+    {"stopLoss": 1.0},  # still an unknown field
     {"transaction": "sellShort"},
     {"orderType": "mit"},
     {"symbol": "AAPL"},

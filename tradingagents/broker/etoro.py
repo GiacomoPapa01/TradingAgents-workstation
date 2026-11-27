@@ -122,10 +122,12 @@ OPERATIONS: dict[str, Operation] = {
 # The close-position body spells the instrument field differently in the two environments.
 CLOSE_INSTRUMENT_FIELD = {"real": "InstrumentId", "demo": "InstrumentID"}
 
-# The only body fields this integration ever sends when opening a position.
+# The only body fields this integration ever sends when opening a position. The last three are
+# optional protection levels (create-an-order and what-if-cost pages): a fixed stop loss and a
+# take profit, as absolute rates. A trailing stop is deliberately not accepted.
 OPEN_ORDER_FIELDS = frozenset(
     {"action", "transaction", "instrumentId", "orderType", "leverage", "amount", "orderCurrency",
-     "units", "settlementType"}
+     "units", "settlementType", "stopLossRate", "takeProfitRate", "stopLossType"}
 )
 
 
@@ -351,6 +353,22 @@ def check_open_order(body: Mapping[str, Any]) -> None:
         raise ValueError("orderCurrency si usa solo con l'importo.")
     if "settlementType" in body and body["settlementType"] not in ("real", "cfd"):
         raise ValueError("settlementType ammesso solo come 'real' o 'cfd'.")
+    rates: dict[str, float] = {}
+    for name in ("stopLossRate", "takeProfitRate"):
+        if name not in body:
+            continue
+        raw = body[name]
+        value = _num(raw) if isinstance(raw, (int, float)) else None
+        if value is None or value <= 0:
+            raise ValueError(f"{name} deve essere un numero finito maggiore di zero.")
+        rates[name] = value
+    if len(rates) == 2 and rates["stopLossRate"] >= rates["takeProfitRate"]:
+        raise ValueError("Lo stop loss deve stare sotto il take profit.")
+    if "stopLossType" in body:
+        if body["stopLossType"] != "fixed":
+            raise ValueError("È ammesso solo lo stop loss fisso (stopLossType 'fixed'), non quello mobile.")
+        if "stopLossRate" not in rates:
+            raise ValueError("stopLossType richiede stopLossRate.")
 
 
 # ---------------------------------------------------------------------------
@@ -619,7 +637,11 @@ class EtoroClient:
         return self._call("eligibility", body=body)
 
     def costs(self, order: Mapping) -> dict:
-        """What-if cost breakdown of an open order (same body as ``create_order``)."""
+        """What-if cost breakdown of an open order (same body as ``create_order``).
+
+        The costs request schema is the same unified order request as create-an-order and lists
+        ``stopLossRate``, ``takeProfitRate`` and ``stopLossType``, so the body is sent unchanged.
+        """
         check_open_order(order)
         return self._call("costs", body=dict(order))
 

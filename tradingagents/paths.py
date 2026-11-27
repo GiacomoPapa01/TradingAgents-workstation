@@ -45,3 +45,8 @@ def broker_dir() -> Path:
 def strategies_dir() -> Path:
     """Your own strategy files and the saved strategies (``TRADINGAGENTS_STRATEGIES_DIR``)."""
     return _area("TRADINGAGENTS_STRATEGIES_DIR", "strategies")
+
+
+def bot_dir() -> Path:
+    """Demo bot journal, state, proposals and backtest output (``TRADINGAGENTS_BOT_DIR``)."""
+    return _area("TRADINGAGENTS_BOT_DIR", "bot")

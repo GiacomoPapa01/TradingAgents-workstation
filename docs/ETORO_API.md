@@ -21,9 +21,11 @@ contatta eToro.
   aperte con nome, prezzo attuale, valore, profitto e peso, e la liquidità
   disponibile.
 * Cerca gli strumenti per nome o simbolo.
-* Compra uno strumento **a mercato, senza leva, senza stop loss e senza take
-  profit**, indicando un importo in dollari (oppure le unità, solo per
-  strumenti sicuramente quotati in dollari).
+* Compra uno strumento **a mercato, senza leva**, indicando un importo in dollari
+  (oppure le unità, solo per strumenti sicuramente quotati in dollari). Se
+  richiesto, nello stesso ordine mette uno **stop loss fisso** e un **take
+  profit** (livelli calcolati dal prezzo 'ask' dell'anteprima, campi
+  `stopLossRate`, `takeProfitRate`, `stopLossType: fixed`).
 * Chiude una posizione intera o una parte (in unità).
 * Prima di ogni ordine mostra un'anteprima con prezzo, unità stimate, costi
   stimati da eToro, liquidità prima e dopo, e avvisi. L'ordine parte solo
@@ -34,7 +36,7 @@ contatta eToro.
 
 ## Che cosa non fa (di proposito)
 
-* Niente vendite allo scoperto, niente leva, niente stop loss o take profit,
+* Niente vendite allo scoperto, niente leva, niente stop mobile (trailing),
   niente ordini limite o "market if touched", niente CopyTrader.
 * Non reinvia mai un ordine da sola: né dopo un errore, né dopo un timeout.
 * Non salva mai le chiavi su disco, non le scrive nei log e non le manda

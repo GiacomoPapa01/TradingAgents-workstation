@@ -8,9 +8,14 @@ re-checks every guard, sends exactly one request and then follows the order
 by its reference id. Nothing is ever retried automatically. Every step is
 appended to ``<broker dir>/audit-YYYY-MM.jsonl`` without the keys.
 
-Only one kind of order exists here: buy, at market, leverage 1, no stop loss,
-no take profit. Short selling, leverage, stop and limit orders are
-deliberately not offered.
+Only one kind of order exists here: buy, at market, leverage 1, optionally with
+a fixed stop loss and a take profit (see ``OrderTicket``). Short selling,
+leverage, trailing stops and limit orders are deliberately not offered.
+
+Stop loss and take profit are given as percentages of the live ask. ``preview``
+turns them into absolute rates, puts them in the order body (so they are part of
+the confirm-token fingerprint) and ``submit`` sends exactly those rates: it never
+recomputes them, and it refuses if the price has already crossed one of them.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,6 +52,12 @@ from tradingagents.broker.etoro import (
 from tradingagents.quant.util import to_jsonable
 
 DEFAULT_MAX_ORDER_USD = 500.0
+# eToro's own EUR/USD instrument (Forex, symbol "EURUSD"), found read only with the instruments and
+# search endpoints on the demo account: used only to cross-check the exchange rate of another source.
+EURUSD_INSTRUMENT_ID = 1
+# Allowed distance of the protection levels from the ask, as fractions (BOT_SPEC 9.4).
+STOP_LOSS_PCT_RANGE = (0.005, 0.10)
+TAKE_PROFIT_PCT_RANGE = (0.005, 0.20)
 TOKEN_TTL_SECONDS = 120.0
 POLL_INTERVAL_SECONDS = 1.0
 POLL_TIMEOUT_SECONDS = 20.0
@@ -104,8 +115,10 @@ class GuardError(Exception):
 class OrderTicket:
     """A buy order as the user asked for it: one instrument, a size in USD or in units.
 
-    Always action "open", transaction "buy", orderType "mkt", leverage 1, no stop loss,
-    no take profit.
+    Always action "open", transaction "buy", orderType "mkt", leverage 1. Optionally a fixed
+    stop loss and/or a take profit, as fractions of the ask at preview time (0.026 = 2.6%):
+    stop loss 0.5%..10% below, take profit 0.5%..20% above. Without them the ticket, its
+    dict, its order body and its fingerprint are exactly those of a plain market order.
     """
 
     symbol: str
@@ -113,6 +126,8 @@ class OrderTicket:
     amount_usd: float | None = None
     units: float | None = None
     note: str = ""
+    stop_loss_pct: float | None = None
+    take_profit_pct: float | None = None
 
     def validate(self) -> None:
         if not isinstance(self.symbol, str) or not self.symbol.strip():
@@ -129,20 +144,43 @@ class OrderTicket:
             raise GuardError("La dimensione dell'ordine deve essere un numero maggiore di zero.", rule="ticket")
         if not isinstance(self.note, str):
             raise GuardError("La nota deve essere un testo.", rule="ticket")
+        for label, value, (low, high) in (("lo stop loss", self.stop_loss_pct, STOP_LOSS_PCT_RANGE),
+                                          ("il take profit", self.take_profit_pct, TAKE_PROFIT_PCT_RANGE)):
+            if value is None:
+                continue
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                    or not low <= value <= high):
+                raise GuardError(f"Per {label} indica una percentuale tra {low:.1%} e {high:.0%} del prezzo "
+                                 f"(come frazione, per esempio {low:g}).", rule="ticket")
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "symbol": str(self.symbol).strip().upper(),
             "instrument_id": self.instrument_id,
             "amount_usd": None if self.amount_usd is None else float(self.amount_usd),
             "units": None if self.units is None else float(self.units),
             "note": self.note,
         }
+        # Only when set, so that a plain ticket keeps its old dict, fingerprint and audit lines.
+        if self.stop_loss_pct is not None:
+            out["stop_loss_pct"] = float(self.stop_loss_pct)
+        if self.take_profit_pct is not None:
+            out["take_profit_pct"] = float(self.take_profit_pct)
+        return out
 
 
-def build_order_body(ticket: OrderTicket, *, settlement_type: str | None = None) -> dict:
-    """The JSON body of the create-order request, with only the documented fields this desk uses."""
+def build_order_body(ticket: OrderTicket, *, settlement_type: str | None = None,
+                     stop_loss_rate: float | None = None, take_profit_rate: float | None = None) -> dict:
+    """The JSON body of the create-order request, with only the documented fields this desk uses.
+
+    The rates are absolute prices and must be given exactly when the ticket asks for the
+    matching percentage: ``stopLossRate`` (with ``stopLossType`` "fixed") and ``takeProfitRate``.
+    """
     ticket.validate()
+    if ((ticket.stop_loss_pct is None) != (stop_loss_rate is None)
+            or (ticket.take_profit_pct is None) != (take_profit_rate is None)):
+        raise GuardError("I livelli di stop loss e take profit non corrispondono alle percentuali "
+                         "dell'ordine.", rule="ticket")
     body: dict[str, Any] = {
         "action": "open",
         "transaction": "buy",
@@ -159,8 +197,31 @@ def build_order_body(ticket: OrderTicket, *, settlement_type: str | None = None)
         if settlement_type not in ("real", "cfd"):
             raise GuardError("Tipo di regolamento non ammesso.", rule="settlement")
         body["settlementType"] = settlement_type
+    if stop_loss_rate is not None:
+        body["stopLossRate"] = float(stop_loss_rate)
+        body["stopLossType"] = "fixed"
+    if take_profit_rate is not None:
+        body["takeProfitRate"] = float(take_profit_rate)
     check_open_order(body)
     return body
+
+
+def _round_rate(value: float, instrument: Mapping, reference: float) -> float:
+    """Round a protection level to the instrument's price precision.
+
+    When the instrument metadata carries ``precision`` (and ``aboveDollarPrecision`` for prices of
+    one dollar or more) that many decimals are kept; otherwise 6 significant digits.
+    """
+    decimals = None
+    names = ("aboveDollarPrecision", "AboveDollarPrecision") if reference >= 1 else ()
+    for name in (*names, "precision", "Precision"):
+        candidate = _int(instrument.get(name)) if isinstance(instrument, Mapping) else None
+        if candidate is not None and 0 <= candidate <= 10:
+            decimals = candidate
+            break
+    if decimals is not None:
+        return round(value, decimals)
+    return float(f"{value:.6g}")
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +454,163 @@ class _Pending:
     used: bool = False
 
 
+_PNL_OPEN_SLACK_SECONDS = 120.0
+
+
+def _parse_time(value: Any) -> datetime | None:
+    """An ISO timestamp as an aware UTC datetime; ``None`` when it is missing or unreadable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+
+
+def position_ids_on(pnl: Mapping, instrument_id: int) -> list[int]:
+    """Ids of every position of the P&L on ``instrument_id`` (whatever their kind)."""
+    out = []
+    for row in _rows(_portfolio_root(pnl), "positions"):
+        if _int(_get(row, "instrumentID", "instrumentId")) != instrument_id:
+            continue
+        pid = _int(_get(row, "positionID", "positionId"))
+        if pid is not None:
+            out.append(pid)
+    return out
+
+
+def positions_of_order(pnl: Mapping, order_id: int | None, instrument_id: int, *,
+                       exclude: Collection[int] = (), not_before: datetime | None = None,
+                       order_type: int | None = None) -> list[dict]:
+    """The open long manual positions of the P&L that were opened by ``order_id`` on ``instrument_id``.
+
+    A P&L position carries ``orderID`` (and ``orderType``) of the order that opened it. An id of 0
+    or a missing one (positions without an order) never matches, and neither does a position of
+    another instrument, a short one or a CopyTrader one. Besides:
+
+    * ``exclude``: ids of positions that were already open before the order was sent never match
+      (an old position of another order type can carry the same number);
+    * ``not_before``: the position must have been opened at or after ``not_before`` minus 120
+      seconds; a position without a readable ``openDateTime`` does not match;
+    * ``order_type``: when given (the create answer carried it) the position must have it too.
+    """
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        return []
+    skip = set(exclude)
+    earliest = None if not_before is None else not_before - timedelta(seconds=_PNL_OPEN_SLACK_SECONDS)
+    out = []
+    for row in _rows(_portfolio_root(pnl), "positions"):
+        if _int(_get(row, "orderID", "orderId")) != order_id:
+            continue
+        if _int(_get(row, "instrumentID", "instrumentId")) != instrument_id:
+            continue
+        if _int(_get(row, "mirrorID", "mirrorId")) not in (0, None) or row.get("isBuy") is False:
+            continue
+        position_id = _int(_get(row, "positionID", "positionId"))
+        if position_id is not None and position_id in skip:
+            continue
+        if earliest is not None:
+            opened = _parse_time(row.get("openDateTime"))
+            if opened is None or opened < earliest:
+                continue
+        if order_type is not None and _int(_get(row, "orderType", "orderTYPE")) != order_type:
+            continue
+        rate = _num(row.get("openRate"))
+        out.append({"position_id": position_id, "state": "open",
+                    "units": _num(row.get("units")), "avg_price": rate, "open_rate": rate,
+                    "invested_usd": _num(row.get("amount")), "fees": None, "taxes": None,
+                    "executed_at": row.get("openDateTime"), "opened": row.get("openDateTime")})
+    return out
+
+
+class _OpenFollowUp:
+    """Follows one sent open order: by reference id, then by order id, then in the account P&L.
+
+    eToro's ``orders:lookup`` by ``referenceId`` can answer 404 ("No external operation was found")
+    for an order that was executed, while the lookup by ``orderId`` finds it. So after a 404, and
+    only when the create-order answer gave the order id, the order id is looked up, and when that
+    answers 404 too the P&L is searched for a position opened by that order id (BOT_SPEC 9.6).
+    Everything here is read only: nothing is ever sent again. Without an order id (lost answer)
+    only the reference id is used and the P&L is never used to guess.
+    """
+
+    def __init__(self, desk: OrderDesk, client: EtoroClient, *, ticket: Mapping, request_id: str,
+                 order_id: int | None, existing_ids: Collection[int] = (), sent_at: datetime | None = None,
+                 order_type: int | None = None) -> None:
+        self._desk = desk
+        self._client = client
+        self._ticket = ticket
+        self._request_id = request_id
+        self._order_id = order_id
+        self._existing_ids = tuple(existing_ids)
+        self._sent_at = sent_at
+        self._order_type = order_type
+        self._by_order_id = False
+        self.pnl_checks = 0
+        self.positions: list[dict] = []
+
+    def fetch(self) -> Mapping:
+        try:
+            if self._by_order_id and self._order_id:
+                return self._client.order(order_id=self._order_id)
+            return self._client.order(reference_id=self._request_id)
+        except EtoroError as exc:
+            if exc.status != 404 or not self._order_id:
+                raise
+            error = exc
+        if not self._by_order_id:
+            self._by_order_id = True
+            self._desk._safe_audit("response", stage="lookup_by_order_id", ticket=self._ticket,
+                                   request_id=self._request_id, order_id=self._order_id,
+                                   note="la verifica con il riferimento ha risposto 404: provo con il numero ordine")
+            try:
+                return self._client.order(order_id=self._order_id)
+            except EtoroError as exc:
+                if exc.status != 404:
+                    raise
+                error = exc
+        found = self._search_pnl()
+        if found:
+            self.positions = found
+            return {"orderId": self._order_id, "status": {"id": 3, "name": "Filled", "errorCode": 0},
+                    "positionExecutions": [], "reconciledFromPnl": True}
+        raise error
+
+    def _search_pnl(self) -> list[dict]:
+        self.pnl_checks += 1
+        desk = self._desk
+        try:
+            found = positions_of_order(self._client.pnl(), self._order_id, int(self._ticket["instrument_id"]),
+                                       exclude=self._existing_ids, not_before=self._sent_at or self._desk._now(),
+                                       order_type=self._order_type)
+        except Exception as exc:  # read only and best effort: a failure here must not hide the outcome
+            reason = exc.message if isinstance(exc, EtoroError) else type(exc).__name__
+            desk._safe_audit("response", stage="reconcile", ticket=self._ticket, request_id=self._request_id,
+                             order_id=self._order_id, check=self.pnl_checks, found=False,
+                             error=f"P&L non leggibile: {reason}")
+            return []
+        desk._safe_audit("response", stage="reconcile", ticket=self._ticket, request_id=self._request_id,
+                         order_id=self._order_id, check=self.pnl_checks, found=bool(found),
+                         position_ids=[p["position_id"] for p in found])
+        return found
+
+    def amend(self, result: dict) -> None:
+        """Say in the result that the P&L was used, with the positions it showed."""
+        if self.positions:
+            ids = ", ".join(str(p["position_id"]) for p in self.positions)
+            result.update(ok=True, outcome="filled", final=True, uncertain=False, status_id=3,
+                          status=STATUS_LABELS[3], positions=self.positions, reconciled_from_pnl=True,
+                          message=(f"Ordine {self._order_id} eseguito: lo stato dell'ordine non era leggibile da "
+                                   f"eToro (HTTP 404), ma il P&L del conto mostra la posizione aperta da questo "
+                                   f"ordine (posizioni: {ids})."))
+        elif self.pnl_checks:
+            result["pnl_checks"] = self.pnl_checks
+            result["message"] += (f" Ho cercato anche nel P&L del conto ({self.pnl_checks} controlli): nessuna "
+                                  "posizione aperta da questo ordine, per ora.")
+
+
 def _fingerprint(kind: str, environment: str, ticket: Mapping, body: Mapping) -> str:
     payload = json.dumps({"kind": kind, "environment": environment, "ticket": ticket, "body": body},
                          sort_keys=True, default=str)
@@ -614,6 +832,19 @@ class OrderDesk:
         out["notes"] = notes
         return to_jsonable(out)
 
+    def eurusd_quote(self) -> dict:
+        """eToro's own EUR/USD quote (read only): bid, ask and mid, from the rates of the EURUSD instrument.
+
+        Raises ``GuardError`` (rule ``no_price``) when eToro gives no usable bid and ask.
+        """
+        client = self._require_client()
+        row = client.rates([EURUSD_INSTRUMENT_ID]).get(EURUSD_INSTRUMENT_ID) or {}
+        bid, ask = _num(row.get("bid")), _num(row.get("ask"))
+        if bid is None or ask is None or bid <= 0 or ask <= 0 or bid > ask * 1.01:
+            raise GuardError("eToro non fornisce ora una quotazione EUR/USD utilizzabile.", rule="no_price")
+        return to_jsonable({"instrument_id": EURUSD_INSTRUMENT_ID, "bid": bid, "ask": ask, "mid": (bid + ask) / 2.0,
+                            "date": row.get("date"), "quote_type": row.get("quoteType")})
+
     def positions(self) -> dict:
         """Open manual positions with names, live bid, value, profit and weight, plus available cash."""
         client = self._require_client()
@@ -627,6 +858,10 @@ class OrderDesk:
             "Il prezzo 'bid' è quello attuale di eToro nella valuta dello strumento; può essere ritardato.",
             "Liquidità disponibile = credito meno gli ordini in attesa (formula della guida ufficiale eToro).",
         ]
+        raw_positions = root.get("positions")
+        readable = isinstance(raw_positions, list) and all(isinstance(r, Mapping) for r in raw_positions)
+        if not readable:
+            warnings.append("eToro non ha dato un elenco di posizioni leggibile: l'elenco può essere incompleto.")
         rows = [p for p in _rows(root, "positions") if _int(_get(p, "mirrorID", "mirrorId")) in (0, None)]
         ids = sorted({i for i in (_int(_get(p, "instrumentID", "instrumentId")) for p in rows) if i})
         instruments: dict[int, Mapping] = {}
@@ -666,6 +901,8 @@ class OrderDesk:
             yahoo = yahoo_symbol(item, exchange_name=self._exchange_name(item), overrides=overrides) if item else None
             positions.append({
                 "position_id": _int(_get(p, "positionID", "positionId")),
+                "order_id": _int(_get(p, "orderID", "orderId")),
+                "order_type": _int(_get(p, "orderType", "orderTYPE")),
                 "instrument_id": iid,
                 "symbol": symbol,
                 "name": item.get("displayName"),
@@ -711,6 +948,7 @@ class OrderDesk:
             "currency": "USD",
             "as_of": self._now(),
             "positions": positions,
+            "positions_readable": readable,
             "cash": cash,
             "invested": sum(p["invested"] or 0.0 for p in positions),
             "value": value_total if known else None,
@@ -724,7 +962,15 @@ class OrderDesk:
 
     # -- opening ---------------------------------------------------------------
 
-    def _open_plan(self, ticket: OrderTicket, *, with_costs: bool) -> dict:
+    def _open_plan(self, ticket: OrderTicket, *, with_costs: bool,
+                   locked_rates: tuple[float | None, float | None] | None = None) -> dict:
+        """Run every guard and build the order body.
+
+        With a stop loss and/or take profit on the ticket the rates are computed from the live ask
+        (``ask * (1 - stop_loss_pct)``, ``ask * (1 + take_profit_pct)``, rounded by ``_round_rate``)
+        unless ``locked_rates`` (stop, take profit) is given: ``submit`` passes the rates stored at
+        preview time, which are never recomputed and are checked against the current bid and ask.
+        """
         client = self._require_client()
         self._check_real()
         ticket.validate()
@@ -812,7 +1058,48 @@ class OrderDesk:
             warnings.append("Attenzione: è un CFD, non possiedi lo strumento e paghi un costo ogni notte.")
         if choice["potential"] and "real" in choice["potential"] and choice["chosen"] != "real":
             warnings.append("Lo strumento reale sarebbe disponibile dopo un questionario eToro.")
-        body = build_order_body(ticket, settlement_type=choice["chosen"] if choice["send"] else None)
+        stop_rate = target_rate = None
+        protection = None
+        if ticket.stop_loss_pct is not None or ticket.take_profit_pct is not None:
+            if locked_rates is not None:
+                stop_rate, target_rate = locked_rates
+            else:
+                if ticket.stop_loss_pct is not None:
+                    stop_rate = _round_rate(ask * (1 - ticket.stop_loss_pct), instrument, ask)
+                if ticket.take_profit_pct is not None:
+                    target_rate = _round_rate(ask * (1 + ticket.take_profit_pct), instrument, ask)
+                # The instrument's price precision can move a level far from the requested percentage:
+                # the distances that will really be sent must still be inside the allowed ranges.
+                if stop_rate is not None:
+                    low, high = STOP_LOSS_PCT_RANGE
+                    actual = (ask - stop_rate) / ask
+                    if not low - _EPS <= actual <= high + _EPS:
+                        raise GuardError(
+                            f"Dopo l'arrotondamento alla precisione dello strumento lo stop loss ({stop_rate:g}) "
+                            f"dista {actual:.2%} dal prezzo 'ask' ({ask:g}), fuori dai limiti {low:.1%}-{high:.0%}: "
+                            "ordine non inviato.", rule="protection")
+                if target_rate is not None:
+                    low, high = TAKE_PROFIT_PCT_RANGE
+                    actual = (target_rate - ask) / ask
+                    if not low - _EPS <= actual <= high + _EPS:
+                        raise GuardError(
+                            f"Dopo l'arrotondamento alla precisione dello strumento il take profit "
+                            f"({target_rate:g}) dista {actual:.2%} dal prezzo 'ask' ({ask:g}), fuori dai limiti "
+                            f"{low:.1%}-{high:.0%}: ordine non inviato.", rule="protection")
+            if stop_rate is not None:
+                if bid is None or bid <= 0:
+                    raise GuardError(f"eToro non fornisce ora il prezzo 'bid' di {etoro_symbol}: senza "
+                                     "non si può controllare lo stop loss.", rule="no_price")
+                if stop_rate <= 0 or bid <= stop_rate:
+                    raise self._protection_error(locked_rates, f"lo stop loss ({stop_rate:g}) non è sotto il "
+                                                 f"prezzo 'bid' attuale ({bid:g})")
+            if target_rate is not None and ask >= target_rate:
+                raise self._protection_error(locked_rates, f"il take profit ({target_rate:g}) non è sopra "
+                                             f"il prezzo 'ask' attuale ({ask:g})")
+            protection = {"stop_loss_pct": ticket.stop_loss_pct, "take_profit_pct": ticket.take_profit_pct,
+                          "stop_loss_rate": stop_rate, "take_profit_rate": target_rate}
+        body = build_order_body(ticket, settlement_type=choice["chosen"] if choice["send"] else None,
+                                stop_loss_rate=stop_rate, take_profit_rate=target_rate)
         costs = None
         if with_costs:
             try:
@@ -833,6 +1120,7 @@ class OrderDesk:
             count = "c'è già un ordine" if len(waiting) == 1 else f"ci sono già {len(waiting)} ordini"
             warnings.append(f"Su {etoro_symbol} {count} in attesa di esecuzione: se credevi che un ordine "
                             "precedente non fosse partito, questo sarebbe un secondo acquisto.")
+        existing_ids = position_ids_on(pnl, iid)
         on_top = costs["on_top_usd"] if costs else 0.0
         required = amount * (1 + buffer_pct / 100) + on_top
         if required > cash["available"] + _EPS:
@@ -842,7 +1130,15 @@ class OrderDesk:
                 "ask": ask, "usd_quoted": usd_quoted, "exchange_name": exchange_name, "amount": amount,
                 "est_units": est_units, "min_amount": min_amount, "buffer_pct": buffer_pct,
                 "quantity": quantity, "body": body, "costs": costs, "cash": cash, "required": required,
-                "warnings": warnings}
+                "warnings": warnings, "protection": protection, "waiting_orders": len(waiting),
+                "existing_position_ids": existing_ids}
+
+    @staticmethod
+    def _protection_error(locked_rates: tuple | None, detail: str) -> GuardError:
+        if locked_rates is not None:
+            return GuardError(f"Il prezzo si è mosso dopo l'anteprima: {detail}. L'ordine non parte: rifai "
+                              "l'anteprima.", rule="price_moved")
+        return GuardError(f"Livelli di protezione non validi: {detail}.", rule="protection")
 
     def preview(self, ticket: OrderTicket) -> dict:
         """Check a buy order without sending it; returns the summary and a single-use confirm token."""
@@ -868,6 +1164,9 @@ class OrderDesk:
             "costi finali li decide eToro quando esegue l'ordine.",
             "Ordine a mercato, solo acquisto, leva 1, senza stop loss e senza take profit.",
         ]
+        protection = plan["protection"]
+        if protection:
+            notes[1] = self._protection_note(protection)
         if plan["est_units"] is None:
             notes.append("Le unità non sono stimate: non è certo che il prezzo dello strumento sia in dollari.")
         else:
@@ -905,13 +1204,43 @@ class OrderDesk:
             "entry_cost_pct": (costs["entry_cost_usd"] / amount) if costs and amount else None,
             "cash": {**plan["cash"], "required": plan["required"], "after": cash_after},
             "max_order_usd": self.max_order_usd,
+            "waiting_orders": plan["waiting_orders"],
+            "existing_position_ids": plan["existing_position_ids"],
             "warnings": plan["warnings"],
             "notes": notes,
         }
+        if protection:
+            stop = protection["stop_loss_rate"]
+            result["protection"] = {
+                **protection,
+                "stop_loss_type": "fixed" if stop is not None else None,
+                "max_loss_usd": amount * (plan["ask"] - stop) / plan["ask"] if stop is not None else None,
+                "max_loss_note": "Perdita massima stimata allo stop, prima dei costi: importo x (ask - stop) / "
+                                 "ask. Se il prezzo salta oltre lo stop (per esempio dopo la chiusura del "
+                                 "mercato) eToro chiude al primo prezzo disponibile e la perdita può essere "
+                                 "maggiore.",
+            }
         self._safe_audit("preview", kind="open", ticket=snapshot, order=plan["body"],
                          settlement=plan["choice"]["chosen"], price=result["price"], costs=costs,
                          cash=result["cash"], warnings=plan["warnings"])
         return to_jsonable(result)
+
+    @staticmethod
+    def _protection_note(protection: Mapping) -> str:
+        parts = []
+        if protection["stop_loss_rate"] is not None:
+            parts.append(f"stop loss fisso a {protection['stop_loss_rate']:g} "
+                         f"({protection['stop_loss_pct']:.2%} sotto il prezzo 'ask')")
+        else:
+            parts.append("senza stop loss")
+        if protection["take_profit_rate"] is not None:
+            parts.append(f"take profit a {protection['take_profit_rate']:g} "
+                         f"({protection['take_profit_pct']:.2%} sopra il prezzo 'ask')")
+        else:
+            parts.append("senza take profit")
+        return ("Ordine a mercato, solo acquisto, leva 1, " + " e ".join(parts) + ". I livelli sono calcolati "
+                "ora e inviati così come sono: all'invio non vengono ricalcolati e, se il prezzo li ha già "
+                "superati, l'ordine non parte.")
 
     def submit(self, confirm_token: str, *, ticket: OrderTicket | Mapping | None = None) -> dict:
         """Send the previewed order once, then follow it for up to 20 seconds. Never resends."""
@@ -919,8 +1248,12 @@ class OrderDesk:
             pending = self._consume(confirm_token, "open", ticket)
             saved = OrderTicket(symbol=pending.ticket["symbol"], instrument_id=pending.ticket["instrument_id"],
                                 amount_usd=pending.ticket["amount_usd"], units=pending.ticket["units"],
-                                note=pending.ticket["note"])
-            plan = self._open_plan(saved, with_costs=False)
+                                note=pending.ticket["note"],
+                                stop_loss_pct=pending.ticket.get("stop_loss_pct"),
+                                take_profit_pct=pending.ticket.get("take_profit_pct"))
+            # The rates stored in the previewed body are used as they are, never recomputed.
+            plan = self._open_plan(saved, with_costs=False, locked_rates=(
+                pending.body.get("stopLossRate"), pending.body.get("takeProfitRate")))
             if plan["body"] != pending.body:
                 raise GuardError("Le condizioni dello strumento sono cambiate dopo l'anteprima: rifai "
                                  "l'anteprima.", rule="changed")
@@ -934,8 +1267,10 @@ class OrderDesk:
         client = self._require_client()
         request_id = str(uuid.uuid4())
         self._audit_or_refuse("submit", ticket=pending.ticket, request_id=request_id, order=pending.body)
+        sent_at = self._now()
         uncertain = False
         order_id = None
+        order_type = None
         try:
             response = client.create_order(pending.body, request_id=request_id)
         except EtoroError as exc:
@@ -953,15 +1288,19 @@ class OrderDesk:
             uncertain = True
         else:
             order_id = _int(response.get("orderId"))
+            order_type = _int(_get(response, "orderType", "orderTYPE"))
             self._safe_audit("response", stage="send", ticket=pending.ticket, request_id=request_id,
                              http_status=200, body=response)
 
-        def fetch() -> Mapping:
-            return client.order(reference_id=request_id)
-
-        info, error, lookups = self._poll(fetch, lambda d: _status_of(d)[0] in OPEN_FINAL_STATUS_IDS)
+        # The P&L fallback only credits positions that did not exist before the order was sent,
+        # opened no earlier than the send time (minus a small slack) and, when eToro told it, of
+        # the same order type.
+        follow = _OpenFollowUp(self, client, ticket=pending.ticket, request_id=request_id, order_id=order_id,
+                               existing_ids=plan["existing_position_ids"], sent_at=sent_at, order_type=order_type)
+        info, error, lookups = self._poll(follow.fetch, lambda d: _status_of(d)[0] in OPEN_FINAL_STATUS_IDS)
         result = self._open_result(info, request_id=request_id, order_id=order_id, uncertain_send=uncertain,
                                    lookup_error=error, expected_settlement=pending.body.get("settlementType"))
+        follow.amend(result)
         result["lookups"] = lookups
         self._safe_audit("response", stage="lookup", ticket=pending.ticket, request_id=request_id,
                          http_status=200 if info is not None else (error.status if error else None),
