@@ -652,7 +652,11 @@ class MarketStore:
     def __init__(self, root: str | os.PathLike | None = None, *, fetcher: Fetcher | None = None,
                  now: Callable[[], datetime] | None = None):
         self.root = Path(root) if root is not None else paths.market_dir()
-        self.fetcher: Fetcher = fetcher if fetcher is not None else YFinanceFetcher()
+        if fetcher is None:
+            from tradingagents.market.etoro_fetcher import default_fetcher
+
+            fetcher = default_fetcher()
+        self.fetcher: Fetcher = fetcher
         self._now = now or (lambda: datetime.now(UTC))
         self._locks: dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
