@@ -8,6 +8,7 @@ The script lives outside the package, so it is loaded from its file path.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -28,7 +29,7 @@ sys.modules["bot2_core"] = core
 _SPEC.loader.exec_module(core)
 
 SEED = core.SEED_TESTS                      # 20261127, the protocol's seed for the random parts
-FROZEN_PROTOCOL_SHA = "ff99596d067e39ebbe7ea8e6f78c40686f3ec9361608a37ad894eb7232995eea"
+FROZEN_PROTOCOL_SHA = "62e75a50fb57b029d8a4b8b460b47542f908dc6bd9b697fc5195851d3afc950f"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -716,6 +717,74 @@ def test_benchmark_b_with_leverage_pays_financing_on_the_borrowed_part():
     assert (low - 0.5 * r_us).abs().max() < 1e-15          # k < 1 in M2: cash earns nothing
 
 
+# ---- benchmark (b) in M2, protocol v1.1 section 6: same mix as the strategy's instruments (review point 1)
+
+BENCH_KS = [0.5, 1.0, 1.0001, 1.5, 2.0, 2.5, 3.0]
+
+
+def _instrument_mix(table, scenario, k):
+    """Daily-rebalanced mix of section 3 built from the instruments (US1/US2/US3 and TBILL)."""
+    inst = core.build_instruments(table, scenario)
+    ret = inst.prices.pct_change().iloc[1:]
+    return (ret * core.exposure_weights(k, "US")).sum(axis=1)
+
+
+@pytest.mark.parametrize("model", ["M1", "M2"])
+@pytest.mark.parametrize("k", BENCH_KS)
+def test_benchmark_b_equals_the_instrument_mix_of_section_3(model, k, monkeypatch):
+    monkeypatch.setattr(core, "C_CFD_BASE", 0.0)       # (b) has no trading costs: remove the CFD re-zeroing term
+    t = make_table(120, seed=31, irx=4.0)
+    mk = core.market_of(t)
+    sc = core.Scenario(model)
+    idx = t.index[1:]
+    bench = core.benchmark_b(mk.r["US"].reindex(idx), mk, sc, k)
+    mix = _instrument_mix(t, sc, k)
+    assert (bench - mix.reindex(idx)).abs().max() < 1e-12, (model, k)
+
+
+@pytest.mark.parametrize("k, notional", [(0.5, 0.0), (1.0, 0.0), (1.0001, 0.0002), (1.5, 1.0),
+                                         (2.0, 2.0), (2.5, 2.5), (3.0, 3.0)])
+def test_benchmark_b_m2_known_values_on_a_flat_market(k, notional):
+    t = flat_table(40, irx=4.0)                          # r = 0, IRX 4%: only the financing is left
+    mk = core.market_of(t)
+    idx = t.index[1:]
+    b = core.benchmark_b(mk.r["US"].reindex(idx), mk, core.Scenario("M2"), k)
+    expected = -notional * (0.04 + 0.0468) * mk.dd.reindex(idx) / 365.0
+    assert (b - expected).abs().max() < 1e-15
+
+
+def test_benchmark_b_m2_has_no_jump_at_k_one_and_is_continuous_at_two():
+    t = flat_table(260, irx=4.0)
+    mk = core.market_of(t)
+    idx = t.index[1:]
+    r_us = mk.r["US"].reindex(idx)
+    years = (idx[-1] - t.index[0]).days / 365.25
+    sc = core.Scenario("M2")
+
+    def cost(k):                                          # annual financing cost of (b), fraction of NAV
+        return -float(core.benchmark_b(r_us, mk, sc, k).sum()) / years
+
+    old_formula_at_one = 1.0001 * (0.04 + 0.0468)         # v1.0 charged the whole notional once k > 1
+    assert cost(1.0) == 0.0 and cost(0.99) == 0.0
+    assert cost(1.0001) < 1e-4 < 0.01 * old_formula_at_one   # no 8.4 pt/year step any more
+    assert abs(cost(2.0001) - cost(1.9999)) < 1e-3
+    grid = [0.5, 1.0, 1.0001, 1.2, 1.5, 1.8, 2.0, 2.0001, 2.5, 3.0]
+    costs = [cost(k) for k in grid]
+    assert costs == sorted(costs)                         # more exposure never costs less
+
+
+def test_benchmark_b_m1_is_untouched_by_the_v1_1_correction():
+    t = make_table(100, seed=32, irx=3.0)
+    mk = core.market_of(t)
+    idx = t.index[1:]
+    r_us = mk.r["US"].reindex(idx)
+    sc = core.Scenario("M1", stress=True)
+    for k in (0.4, 1.0, 1.0001, 1.5, 2.0, 2.5):
+        expected = (k * r_us + (1.0 - k) * mk.rf.reindex(idx)
+                    - max(k - 1.0, 0.0) * sc.s * mk.dd.reindex(idx) / 365.0)
+        assert (core.benchmark_b(r_us, mk, sc, k) - expected).abs().max() < 1e-15
+
+
 def test_compare_cagr_uses_calendar_days_from_the_prior_close():
     t = make_table(260, seed=11)
     mk = core.market_of(t)
@@ -989,8 +1058,16 @@ def _load(sb, **kw):
                               protocol_path=sb.proto, **kw)
 
 
-def _finalists(sb, sha=None):
-    body = {"families": ["A"], core.FINALISTE_HASH_KEY: sha or core.protocol_sha256(sb.proto)}
+GOOD_FINALIST = {"family": "A", "frozen_config": "A1", "dsr": 0.97, "gross_exposure": 1.1, "rank": 1}
+
+
+def _finalists(sb):
+    """The finalists file as the protocol wants it: written once by ``write_finalists``."""
+    return core.write_finalists([dict(GOOD_FINALIST)], sb.folder, sb.proto)
+
+
+def _handmade(sb, **body):
+    """A file named like the finalists file but written by hand (what the guard must not trust)."""
     (sb.folder / core.FINALISTE_NAME).write_text(json.dumps(body), encoding="utf-8")
 
 
@@ -1019,19 +1096,24 @@ def test_holdout_is_refused_without_finalists(sandbox):
 
 
 def test_holdout_is_refused_with_a_wrong_or_missing_protocol_hash(sandbox):
-    _finalists(sandbox, sha="0" * 64)
+    _handmade(sandbox, finalists=[GOOD_FINALIST], **{core.FINALISTE_HASH_KEY: "0" * 64})
     with pytest.raises(core.HoldoutRefused, match="hash"):
         _load(sandbox, holdout=True)
-    (sandbox.folder / core.FINALISTE_NAME).write_text(json.dumps({"families": ["A"]}), encoding="utf-8")
+    _handmade(sandbox, finalists=[GOOD_FINALIST])
     with pytest.raises(core.HoldoutRefused, match="hash"):
         _load(sandbox, holdout=True)
     (sandbox.folder / core.FINALISTE_NAME).write_text("non json", encoding="utf-8")
     with pytest.raises(core.HoldoutRefused, match="illeggibile"):
         _load(sandbox, holdout=True)
+    (sandbox.folder / core.FINALISTE_NAME).write_text("[1, 2]", encoding="utf-8")      # valid JSON, not an object
+    with pytest.raises(core.HoldoutRefused, match="illeggibile"):
+        _load(sandbox, holdout=True)
+    (sandbox.folder / core.FINALISTE_NAME).unlink()
     _finalists(sandbox)
     sandbox.proto.write_text("protocollo modificato", encoding="utf-8")        # protocol changed since
     with pytest.raises(core.HoldoutRefused, match="hash"):
         _load(sandbox, holdout=True)
+    assert not (sandbox.folder / core.HOLDOUT_NAME).exists()
 
 
 def test_holdout_is_refused_when_the_holdout_file_exists(sandbox):
@@ -1042,17 +1124,212 @@ def test_holdout_is_refused_when_the_holdout_file_exists(sandbox):
     assert _load(sandbox).table.index.max() <= pd.Timestamp("2019-12-31")   # the base path is unaffected
 
 
-def test_holdout_is_granted_once_and_the_marker_closes_it_again(sandbox):
+def test_holdout_is_readable_only_once_and_the_marker_is_made_at_the_moment_of_access(sandbox):
     _finalists(sandbox)
+    marker_path = sandbox.folder / core.HOLDOUT_NAME
+    assert not marker_path.exists()
     data = _load(sandbox, holdout=True)
     assert data.holdout and data.table.index.max() > pd.Timestamp("2020-12-31")
-    marker = core.write_holdout_marker({"note": "giro 1"}, sandbox.folder, sandbox.proto)
-    assert marker["protocol_sha256"] == core.protocol_sha256(sandbox.proto) and "written_at" in marker
-    assert (sandbox.folder / core.HOLDOUT_NAME).is_file()
-    with pytest.raises(core.HoldoutRefused):
+    on_disk = json.loads(marker_path.read_text(encoding="utf-8"))      # written by the loader, not by the caller
+    assert on_disk["protocol_sha256"] == core.protocol_sha256(sandbox.proto) and "opened_at" in on_disk
+    with pytest.raises(core.HoldoutRefused, match="esiste"):           # second read: refused, no marker call needed
         _load(sandbox, holdout=True)
     with pytest.raises(core.HoldoutRefused):
         core.write_holdout_marker({"note": "giro 2"}, sandbox.folder, sandbox.proto)
+    assert _load(sandbox).table.index.max() <= pd.Timestamp("2019-12-31")   # the base path stays open
+
+
+def test_the_marker_is_created_exclusively_even_if_the_precheck_is_stale(sandbox, monkeypatch):
+    _finalists(sandbox)
+    monkeypatch.setattr(core, "check_holdout_access", lambda *a, **k: None)   # another process won the race
+    (sandbox.folder / core.HOLDOUT_NAME).write_text("{}", encoding="utf-8")
+    with pytest.raises(core.HoldoutRefused, match="esiste"):
+        _load(sandbox, holdout=True)
+    assert (sandbox.folder / core.HOLDOUT_NAME).read_text(encoding="utf-8") == "{}"   # not overwritten
+
+
+def test_a_bad_snapshot_hash_does_not_burn_the_holdout(sandbox):
+    _finalists(sandbox)
+    with pytest.raises(core.SnapshotHashError):
+        core.load_snapshot(True, folder=sandbox.folder, name="snap.csv", expected_sha256="0" * 64,
+                           protocol_path=sandbox.proto)
+    assert not (sandbox.folder / core.HOLDOUT_NAME).exists()
+    assert _load(sandbox, holdout=True).holdout                          # still readable, once
+
+
+def test_the_authorised_holdout_data_can_be_used_by_the_core(sandbox):
+    _finalists(sandbox)
+    data = _load(sandbox, holdout=True)
+    inst = data.instruments()
+    run = core.simulate_targets(inst, core.targets_frame({data.table.index[0]: {"US1": 1.0}}),
+                                start=data.table.index[0])
+    assert run.returns.index[-1] > pd.Timestamp("2021-01-01") and data.market.index[-1] == data.table.index[-1]
+
+
+# ---- finalists file (review point 3)
+
+
+def test_write_finalists_writes_once_with_the_protocol_hash_computed_from_the_file(sandbox):
+    body = core.write_finalists([dict(GOOD_FINALIST)], sandbox.folder, sandbox.proto)
+    path = sandbox.folder / core.FINALISTE_NAME
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk == body and body[core.FINALISTE_HASH_KEY] == core.protocol_sha256(sandbox.proto)
+    assert body["finalists"] == [GOOD_FINALIST] and body["finalists_digest"]
+    first = path.read_bytes()
+    with pytest.raises(core.HoldoutRefused, match="esiste"):
+        core.write_finalists([dict(GOOD_FINALIST, family="B")], sandbox.folder, sandbox.proto)
+    assert path.read_bytes() == first                                       # never touched again
+
+
+@pytest.mark.parametrize("bad", [
+    [],
+    [GOOD_FINALIST, dict(GOOD_FINALIST, family="B"), dict(GOOD_FINALIST, family="D")],      # more than 2
+    [dict(GOOD_FINALIST, dsr=0.949)],                                                        # DSR below 0.95
+    [dict(GOOD_FINALIST, dsr=float("nan"))],
+    [{"family": "A", "dsr": 0.97}],                                                          # no frozen config
+    [dict(GOOD_FINALIST, frozen_config="")],
+    [dict(GOOD_FINALIST), dict(GOOD_FINALIST, frozen_config="A2")],                          # same family twice
+    ["A"],
+], ids=["empty", "three", "dsr-low", "dsr-nan", "no-config", "blank-config", "same-family", "not-a-dict"])
+def test_write_finalists_refuses_an_empty_or_malformed_list_and_writes_nothing(sandbox, bad):
+    with pytest.raises(core.HoldoutRefused):
+        core.write_finalists(bad, sandbox.folder, sandbox.proto)
+    assert not (sandbox.folder / core.FINALISTE_NAME).exists()
+
+
+def test_a_handmade_finalists_file_with_the_right_hash_and_zero_finalists_is_refused(sandbox):
+    good_hash = {core.FINALISTE_HASH_KEY: core.protocol_sha256(sandbox.proto)}
+    _handmade(sandbox, finalists=[], esito="nullo", **good_hash)
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+    _handmade(sandbox, finalists=[GOOD_FINALIST], **good_hash)             # finalists but not from write_finalists
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+    _handmade(sandbox, **good_hash)                                          # no list at all
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+    assert not (sandbox.folder / core.HOLDOUT_NAME).exists()
+
+
+def test_a_finalists_file_edited_after_writing_is_refused(sandbox):
+    _finalists(sandbox)
+    path = sandbox.folder / core.FINALISTE_NAME
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body["finalists"][0]["frozen_config"] = "A9"                             # swapped after the fact
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+    body["finalists"].append(dict(GOOD_FINALIST, family="B"))
+    body["finalists"].append(dict(GOOD_FINALIST, family="D"))                # 3 finalists, even with a fresh digest
+    body["finalists_digest"] = core.canonical_hash({"finalists": body["finalists"],
+                                                    core.FINALISTE_HASH_KEY: body[core.FINALISTE_HASH_KEY]})
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+
+
+def test_write_output_cannot_produce_a_valid_finalists_file(sandbox):
+    target = sandbox.folder / core.FINALISTE_NAME
+    with pytest.raises(core.HoldoutRefused):
+        core.write_output(target, {"finalists": [GOOD_FINALIST]}, protocol_path=sandbox.proto)
+    assert not target.exists()
+    other = sandbox.folder / "altro.json"                                    # written elsewhere, then renamed
+    core.write_output(other, {"finalists": [GOOD_FINALIST]}, protocol_path=sandbox.proto)
+    other.rename(target)
+    with pytest.raises(core.HoldoutRefused, match="finalist"):
+        _load(sandbox, holdout=True)
+
+
+# ---- date guard on every path (review point 4)
+
+
+def _table_past_the_base_end():
+    t = make_table(300, seed=41, start="2019-06-03")
+    assert t.index[-1] > pd.Timestamp(core.BASE_END)
+    return t
+
+
+def test_data_built_by_hand_cannot_hold_dates_after_the_base_end():
+    t = _table_past_the_base_end()
+    with pytest.raises(core.HoldoutRefused):
+        core.Data(t, False)
+    with pytest.raises(core.HoldoutRefused):
+        core.Data(table=t, holdout=True)                                     # self-declared holdout, no authorisation
+    with pytest.raises(core.HoldoutRefused):
+        core.Data(t, True, None, None, object())                             # a made-up authorisation
+    ok = t.loc[: core.BASE_END]
+    assert core.Data(ok, False).table.index[-1] <= pd.Timestamp(core.BASE_END)
+    with pytest.raises(core.HoldoutRefused):                                 # raw rows past the end, table fine
+        core.Data(ok, False, None, make_raw("2019-06-03", "2020-03-31"))
+
+
+def test_build_data_with_holdout_is_refused_without_authorisation():
+    raw = make_raw("2019-06-03", "2020-06-30")
+    with pytest.raises(core.HoldoutRefused):
+        core.build_data(raw, holdout=True)
+    with pytest.raises(core.HoldoutRefused):
+        core.build_data(raw, holdout=True, snapshot_sha256=core.SNAPSHOT_SHA256)
+    with pytest.raises(core.HoldoutRefused):
+        core.build_data(raw, holdout=True, _grant=object())
+    assert core.build_data(raw).table.index[-1] == pd.Timestamp(core.BASE_END)      # the cut still works
+
+
+def test_instruments_and_simulation_refuse_dates_after_the_base_end_without_authorisation():
+    t = _table_past_the_base_end()
+    with pytest.raises(core.HoldoutRefused):
+        core.build_instruments(t, core.Scenario())
+    idx = pd.bdate_range("2019-11-01", "2020-02-28")
+    px = pd.DataFrame(1.0, index=idx, columns=core.INSTRUMENTS)
+    drag = pd.DataFrame(0.0, index=idx, columns=core.RISKY)
+    by_hand = core.Instruments(px, drag, {}, core.Scenario())                 # no authorisation
+    with pytest.raises(core.HoldoutRefused):
+        core.simulate_targets(by_hand, core.targets_frame({idx[0]: {"US1": 1.0}}), start=idx[0])
+
+
+RESEARCH_DIR = Path(__file__).resolve().parents[1] / "research"
+
+
+def _bypass_violations(source: str) -> list[str]:
+    """Calls and names that would open the holdout or build data outside the core's guarded paths."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+            if name == "Data":
+                found.append(f"riga {node.lineno}: Data(...)")
+            if name == "load_snapshot" and node.args:
+                found.append(f"riga {node.lineno}: load_snapshot con argomento posizionale")
+            for kw in node.keywords:
+                closed = isinstance(kw.value, ast.Constant) and kw.value.value is False
+                if kw.arg is None and name in ("build_data", "load_snapshot", "build_instruments"):
+                    found.append(f"riga {node.lineno}: {name}(**...)")
+                if kw.arg == "holdout" and not closed:
+                    found.append(f"riga {node.lineno}: {name}(holdout=...)")
+                if kw.arg == "_grant":
+                    found.append(f"riga {node.lineno}: {name}(_grant=...)")
+        if (isinstance(node, ast.Name) and node.id == "_HOLDOUT_GRANT") or (
+                isinstance(node, ast.Attribute) and node.attr == "_HOLDOUT_GRANT"):
+            found.append(f"riga {node.lineno}: _HOLDOUT_GRANT")
+    return found
+
+
+def test_the_static_check_catches_the_bypasses_it_is_meant_to_catch():
+    for bad in ("core.build_data(raw, holdout=True)", "build_data(raw, holdout=flag)", "Data(t, False)",
+                "core.Data(table=t, holdout=True)", "core.load_snapshot(holdout=True)",
+                "core.load_snapshot(True)", "core.build_data(raw, **kw)", "x = core._HOLDOUT_GRANT",
+                "core.build_instruments(t, _grant=g)"):
+        assert _bypass_violations(bad), bad
+    for fine in ("core.build_data(raw)", "core.build_data(raw, holdout=False)", "core.load_snapshot()",
+                 "core.load_snapshot(folder=f)", "isinstance(x, core.Data)", "d: core.Data = load()"):
+        assert not _bypass_violations(fine), fine
+
+
+def test_no_research_file_outside_the_core_builds_data_or_opens_the_holdout():
+    files = sorted(p for p in RESEARCH_DIR.glob("bot2_*.py") if p.name != "bot2_core.py")
+    assert {p.name for p in files} >= {"bot2_run.py", "bot2_fam_ab.py", "bot2_fam_d.py", "bot2_fam_eh.py"}
+    for path in files:
+        assert _bypass_violations(path.read_text(encoding="utf-8")) == [], path.name
 
 
 def test_real_holdout_is_closed_while_no_finalists_exist():
@@ -1067,8 +1344,8 @@ def test_build_data_cuts_before_computing_anything():
     raw = make_raw("2019-06-03", "2020-06-30")
     cut = core.build_data(raw)
     assert cut.table.index.max() == pd.Timestamp("2019-12-31") and len(cut.raw) == len(cut.table)
-    full = core.build_data(raw, holdout=True)
-    assert full.table.index.max() == pd.Timestamp("2020-06-30")
+    full = core.build_data(raw, holdout=True, _grant=core._HOLDOUT_GRANT)    # what load_snapshot does after the checks
+    assert full.table.index.max() == pd.Timestamp("2020-06-30") and full.holdout
     with pytest.raises(ValueError):
         core.build_data(raw[["US", "INTL", "BOND"]])
 

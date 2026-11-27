@@ -1,6 +1,6 @@
 # Protocollo pre-registrato: ricerca bot 2 (drawdown alti accettati)
 
-Versione 1.0 del 27 novembre 2026. Scritto nella fase 0, prima di qualunque backtest di questa
+Versione 1.1 del 27 novembre 2026 (unica modifica rispetto alla 1.0: sezione 0.2). Scritto nella fase 0, prima di qualunque backtest di questa
 ricerca. Mandato: `docs/PROMPT_RICERCA_BOT2.md`. Inventario dei dati: `docs/DATI_BOT2.md`.
 Ricerca precedente: `docs/RESEARCH_2026-11-27.md` (50 configurazioni, nessuna promossa).
 
@@ -18,6 +18,13 @@ di codice hanno il punto (0.0015). "pt" vuol dire punti percentuali all'anno.
    impossibile) si corregge solo **prima dell'inizio della fase 3**: nuova versione 1.1, nuovo hash,
    motivo scritto nel registro. Dall'inizio della fase 3 in poi non ci sono più modifiche. Un'idea
    nuova va in un nuovo protocollo, e il suo N parte da 78 (sezione 4.6).
+   - **Versione 1.1, 27 novembre 2026, prima dell'inizio della fase 3.** Corretto solo il benchmark
+     (b) in M2 (sezione 6). La 1.0 (SHA-256 `ff99596d067e39ebbe7ea8e6f78c40686f3ec9361608a37ad894eb7232995eea`)
+     faceva pagare il costo notturno su tutto il nozionale k appena k > 1. La mescola della sezione 3
+     lo paga invece su 2(k−1) per 1 < k ≤ 2. Così il benchmark costava più della strategia a pari
+     esposizione (circa 8 pt all'anno con k appena sopra 1) e contraddiceva "la leva paga lo stesso
+     finanziamento della strategia". Motivo: `docs/REVISIONE_BOT2_FASE2.md`, punto 1. M1, criteri,
+     griglie, soglie, divisioni dei dati e N invariati.
 3. **Istantanea dei prezzi.** Si usa solo
    `C:\Users\gaiak\.tradingagents\ricerca\prezzi_ricerca_20261125.csv`, con SHA-256
    `41da67d4f7f9099c57df4465c76548f7ecc3648983f4fd5cc412a7722945f6db`. Il caricatore verifica
@@ -357,7 +364,9 @@ quelli di `US` negli stessi giorni.
   L'esposizione è costante e riazzerata ogni giorno, senza costi di negoziazione (favorisce il
   benchmark, quindi è prudente). Con k < 1 la parte 1−k rende `rf`, con k > 1 la leva paga lo stesso
   finanziamento della strategia. In M2:
-  `r_b,t = k_W*r_US,t − 1{k_W>1}*k_W*(IRX_{t-1}/100 + m)*dd_t/365` e liquidità a 0.
+  `r_b,t = k_W*r_US,t − N(k_W)*(IRX_{t-1}/100 + m)*dd_t/365` e liquidità a 0, con il nozionale CFD
+  della mescola della sezione 3 `N(k) = 0` per k ≤ 1, `N(k) = 2*(k − 1)` per 1 < k ≤ 2 e `N(k) = k`
+  per k > 2.
 - **k si calcola sempre sulla stessa finestra del confronto**: addestramento nel walk-forward,
   convalida, holdout, ciascun sottoperiodo.
 - **CAGR** su W: `exp(Σ_{t∈W} ln(1 + r_t) * 365.25 / D) − 1`, dove D sono i giorni di calendario

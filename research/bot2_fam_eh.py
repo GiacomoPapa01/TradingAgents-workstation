@@ -39,7 +39,7 @@ import bot2_core as core  # noqa: E402
 __all__ = ["CONFIGS", "FAMILY_IDS", "H1_PARAMS", "LOOKBACK_MONTHS", "NON_PROMOTABLE",
            "PROTOCOL_SHA256", "build_family_eh", "is_promotable", "run_family"]
 
-PROTOCOL_SHA256 = "ff99596d067e39ebbe7ea8e6f78c40686f3ec9361608a37ad894eb7232995eea"
+PROTOCOL_SHA256 = "62e75a50fb57b029d8a4b8b460b47542f908dc6bd9b697fc5195851d3afc950f"
 LOOKBACK_MONTHS = 12
 H1_PARAMS = {"bb_period": 20, "bb_width": 2.0, "trend_period": 200, "exit_period": 20,
              "max_hold": 15}

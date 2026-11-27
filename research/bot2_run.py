@@ -1,4 +1,4 @@
-"""Script di giro della fase 3-4 della ricerca "bot 2" (protocollo `docs/PREREG_BOT2.md`, v1.0).
+"""Script di giro della fase 3-4 della ricerca "bot 2" (protocollo `docs/PREREG_BOT2.md`, v1.1).
 
 Solo backtest su dati storici: nessun LLM, nessun broker, nessun ordine, nessuna rete. Legge
 l'istantanea dei prezzi tagliata al 2019-12-31 (``core.load_snapshot()`` senza ``holdout``): **non
@@ -18,7 +18,7 @@ Passi, nell'ordine del protocollo (sezione 12, "Ordine della fase 3"):
 4. le 50 prove del 27/11 (46 di ``FAMILIES`` + 4 ensemble) con lo stesso codice di
    ``research/robustezza_strategie.py`` (sezione 4.6) e le serie attive mensili di tutte le 78 prove;
 5. walk-forward ancorato per famiglia (sezione 5), configurazione congelata, P1a, P1b;
-6. P3 (tutto rifatto con costi di stress), P4 (giorni di decisione 3o, 7o, 11o, 15o), P5, P6, P2 (DSR
+6. P3 (tutto rifatto con costi di stress, in due letture: vale la piu' severa), P4 (giorni di decisione 3o, 7o, 11o, 15o), P5, P6, P2 (DSR
    con N effettivo dalla matrice di correlazione delle 78 prove, sezione 7; il DSR con N = 78 e' solo
    informativo);
 7. esiti per famiglia (sezione 8), G2, finaliste (al massimo 2) e regola di arresto (sezione 9);
@@ -54,13 +54,13 @@ import bot2_fam_eh as fam_eh  # noqa: E402
 __all__ = [
     "ALL_IDS", "CANDIDATA", "DAILY_IDS", "EXPECTED_PROTOCOL_SHA256", "FINALISTA", "G1Failed",
     "GROUPS", "IDENTICAL_2711", "NEW_IDS", "ProtocolMismatch", "SCARTATA", "Window", "assess",
-    "check_grid_against_protocol", "finalize", "freeze_config", "main", "render_markdown",
+    "check_grid_against_protocol", "finalize", "freeze_config", "main", "p3_check", "render_markdown",
     "run_phase34", "stop_rule",
 ]
 
 # --------------------------------------------------------------------------- costanti del protocollo
 
-EXPECTED_PROTOCOL_SHA256 = "ff99596d067e39ebbe7ea8e6f78c40686f3ec9361608a37ad894eb7232995eea"
+EXPECTED_PROTOCOL_SHA256 = "62e75a50fb57b029d8a4b8b460b47542f908dc6bd9b697fc5195851d3afc950f"
 DSR_LEVEL = 0.95                    # sezione 7: supera la correzione se DSR >= 0,95
 MAX_FINALISTS = 2                   # sezione 8
 NTH_VARIANTS = (3, 7, 11, 15)       # criterio P4
@@ -98,8 +98,11 @@ READINGS = {
     "esiti": "Il protocollo definisce P1-P6 solo a livello di famiglia (serie walk-forward e "
              "configurazione congelata): per le singole configurazioni si riportano metriche, "
              "rovina e se battono (a) e (b) da ferme, ma l'esito formale e' della famiglia.",
-    "P3": "Con i costi di stress si rifanno griglia (tutte le configurazioni), walk-forward, "
-          "configurazione congelata (riscelta con lo stress) e benchmark; P3 = P1a e P1b in stress.",
+    "P3": "Con i costi di stress si rifanno griglia (tutte le configurazioni), walk-forward e "
+          "benchmark. Due letture, si riportano entrambe e P3 vale solo se valgono tutte e due: "
+          "(1) configurazione congelata riscelta con lo stress, P1a e P1b in stress; (2) "
+          "configurazione congelata nella base (quella che andrebbe all'holdout) con costi e benchmark "
+          "di stress su 1998 -> fine convalida (P1a e P1b), piu' P1b del walk-forward in stress.",
     "P4": "P4 = P1b nella base e nelle 4 varianti (3o, 7o, 11o, 15o giorno), costi base M1; le "
           "configurazioni giornaliere (A1-A6, B1, B3, B5, B7, H1) riusano la simulazione di base.",
     "P6_rovina": "P6(i) 'nessuna rovina in nessuna esecuzione': si guardano la configurazione "
@@ -284,6 +287,27 @@ def evaluate_family(ids: tuple[str, ...], runs: dict[str, core.Run], mk: core.Ma
     frozen, scores = freeze_config(ids, runs, mk, sc, window.valid_end)
     p1a = core.compare(runs[frozen].returns, mk, sc, None, window.valid_end)
     return FamEval(ids, wf, p1b, frozen, scores, p1a)
+
+
+def p3_check(fe: FamEval, fe_s, stress: dict[str, core.Run], mk: core.Market, sc_s: core.Scenario,
+             window: Window) -> dict:
+    """P3 (sezione 8): la famiglia regge con i costi di stress, in DUE letture, e vale la piu' severa.
+
+    * ``rescelta``: tutto rifatto con lo stress, configurazione congelata riscelta con lo stress
+      (``fe_s.frozen``): P1a e P1b in stress.
+    * ``congelata_base``: la configurazione congelata nella base (``fe.frozen``, quella che andrebbe
+      all'holdout) con i costi e il benchmark di stress su 1998-01-02 -> fine convalida (P1a e P1b
+      della congelata) e il walk-forward di stress (P1b).
+    P3 vale solo se valgono entrambe. Si riportano tutte e due.
+    """
+    cmp_base = core.compare(stress[fe.frozen].returns, mk, sc_s, None, window.valid_end)
+    rescelta = bool(fe_s.p1a["beats"] and fe_s.p1b["beats"])
+    congelata = bool(cmp_base["beats"] and fe_s.p1b["beats"])
+    return {"rescelta": {"frozen": fe_s.frozen, "p1a_stress": fe_s.p1a, "p1b_stress": fe_s.p1b,
+                         "beats": rescelta},
+            "congelata_base": {"frozen": fe.frozen, "p1a_stress": cmp_base, "p1b_stress": fe_s.p1b,
+                               "beats": congelata},
+            "P3": bool(rescelta and congelata)}
 
 
 def ruined_used(fe: FamEval, runs: dict[str, core.Run]) -> list[str]:
@@ -487,8 +511,9 @@ def run_phase34(data: core.Data, window: Window | None = None, *,
         p6 = core.p6_check(fe.wf.returns, mk, sc, ruined=ruin, first_year=window.first_year,
                            last_year=window.last_year)
         p2 = bool(np.isfinite(dsr["dsr"]) and dsr["dsr"] >= DSR_LEVEL)
+        p3 = p3_check(fe, fe_s, stress, mk, sc_s, window)
         crit = {"P1a": bool(fe.p1a["beats"]), "P1b": bool(fe.p1b["beats"]), "P2": p2,
-                "P3": bool(fe_s.p1a["beats"] and fe_s.p1b["beats"]),
+                "P3": p3["P3"],
                 "P4": bool(fe.p1b["beats"] and all(v.p1b["beats"] for v in fe_n.values())),
                 "P5": bool(p5["passes"]), "P6": bool(p6["passes"])}
         block = family_block(fe, base, mk, sc, window)
@@ -503,7 +528,7 @@ def run_phase34(data: core.Data, window: Window | None = None, *,
             "walk_forward": {**block, "p1b": fe.p1b}, "frozen": frozen,
             "criteria": crit, "p5": p5, "p6": p6, "dsr": dsr,
             "robustness": {
-                "stress": variant_block(fe_s),
+                "stress": variant_block(fe_s, {"p3": p3}),
                 "decision_days": {str(n): variant_block(v) for n, v in fe_n.items()},
             },
             "ruin": {"events": ruin_events, "any": ruin, "grid_any_info": grid_ruined},
@@ -660,6 +685,19 @@ def render_markdown(result: dict, protocol_sha: str, snapshot_sha: str) -> str:
         for name, v in rows:
             w(f"| {fam} | {name} | {_yes(v['P1a'])} | {_yes(v['P1b'])} | {_num(v['d_cagr_a_pt'])} | "
               f"{_num(v['d_cagr_b_pt'])} | {v['frozen']} |")
+    w("")
+    w("### P3: le due letture con i costi di stress (vale la piu' severa)")
+    w("")
+    w("| Famiglia | Congelata riscelta | ΔCAGR_a (pt) | ΔCAGR_b (pt) | Lettura 1 | Congelata della base "
+      "| ΔCAGR_a (pt) | ΔCAGR_b (pt) | Lettura 2 | P1b walk-forward in stress | P3 |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|")
+    for fam, fr in f4["families"].items():
+        p3 = fr["robustness"]["stress"]["p3"]
+        a, b = p3["rescelta"], p3["congelata_base"]
+        w(f"| {fam} | {a['frozen']} | {_num(a['p1a_stress']['d_cagr_a_pt'])} | "
+          f"{_num(a['p1a_stress']['d_cagr_b_pt'])} | {_yes(a['beats'])} | {b['frozen']} | "
+          f"{_num(b['p1a_stress']['d_cagr_a_pt'])} | {_num(b['p1a_stress']['d_cagr_b_pt'])} | "
+          f"{_yes(b['beats'])} | {_yes(b['p1b_stress']['beats'])} | {_yes(p3['P3'])} |")
     w("")
     w("### Blocchi di P5 (ΔCAGR_b per blocco, pt)")
     w("")

@@ -1,4 +1,4 @@
-"""Nucleo comune della ricerca "bot 2" (protocollo `docs/PREREG_BOT2.md`, versione 1.0).
+"""Nucleo comune della ricerca "bot 2" (protocollo `docs/PREREG_BOT2.md`, versione 1.1).
 
 Solo backtest su dati storici: nessun LLM, nessun broker, nessun ordine, nessuna rete. Questo modulo
 e' usato da tutte le famiglie (A, B, D, E, H), che stanno in file separati `research/bot2_*.py`.
@@ -26,6 +26,10 @@ Interfaccia, in sintesi (le sezioni sono quelle del protocollo):
 * sharpe deflazionato (7): ``monthly_active``, ``deflated_sharpe``, ``dsr_report``, ``n_eff_from_corr``.
 * controlli (12): ``check_construction_controls(data)``.
 * uscite (0, 13): ``protocol_sha256``, ``write_output``, ``canonical_hash``.
+* holdout (10): ``load_snapshot(holdout=True)`` e' l'UNICA via per leggere dati dopo il 2019-12-31:
+  controlla le finaliste scritte da ``write_finalists`` e crea ``bot2_holdout.json`` in modo
+  esclusivo nel momento della lettura. ``Data``, ``build_instruments`` e ``simulate_targets``
+  rifiutano comunque date dopo il 2019-12-31 se i dati non vengono da li'.
 
 Convenzione sulle finestre: una finestra e' un insieme di **giorni di rendimento**; la sua base e' la
 chiusura del giorno di borsa precedente. Una simulazione parte dalla chiusura del 1998-01-02 (prima
@@ -83,6 +87,7 @@ __all__ = [
     "HoldoutRefused", "INSTRUMENTS", "Instruments", "LEVEL", "M_BASE", "Market", "N_TRIALS", "RISKY",
     "Run", "S_BASE", "SIM_START", "STRESS_FACTOR", "Scenario", "SnapshotHashError", "VALID_END",
     "VALID_START", "WalkForward", "assemble_table", "basket_weights", "benchmark_a", "benchmark_b",
+    "DSR_LEVEL", "MAX_FINALISTS", "cfd_notional", "write_finalists",
     "block_bootstrap_sharpe_diff", "build_data", "build_instruments", "canonical_hash",
     "check_construction_controls", "check_holdout_access", "compare", "complete_targets", "cagr",
     "decision_dates", "decision_rows", "deflated_sharpe", "dsr_report", "ensemble_targets",
@@ -100,6 +105,9 @@ SNAPSHOT_SHA256 = "41da67d4f7f9099c57df4465c76548f7ecc3648983f4fd5cc412a7722945f
 FINALISTE_NAME = "bot2_finaliste.json"
 HOLDOUT_NAME = "bot2_holdout.json"
 FINALISTE_HASH_KEY = "protocol_sha256"      # chiave del JSON delle finaliste con l'hash del protocollo
+FINALISTE_DIGEST_KEY = "finalists_digest"   # hash canonico di lista + hash del protocollo: lo mette solo write_finalists
+DSR_LEVEL = 0.95                            # sezione 7: una finalista ha DSR >= 0,95
+MAX_FINALISTS = 2                           # sezione 8
 RAW_COLUMNS = ["US", "INTL", "BOND", "IRX"]
 
 BASE_END = "2019-12-31"                     # ultimo giorno leggibile senza holdout
@@ -160,61 +168,137 @@ def canonical_hash(obj) -> str:
     return _sha256_bytes(text.encode("utf-8"))
 
 
+def _dump_json(path: Path, body: dict, mode: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, mode, encoding="utf-8") as fh:
+        fh.write(json.dumps(body, indent=1, sort_keys=True, ensure_ascii=False))
+
+
 def write_output(path: Path | str, payload: dict, *, protocol_path: Path | str | None = None,
                  snapshot_sha: str = SNAPSHOT_SHA256, overwrite: bool = True) -> dict:
     """Scrive ``payload`` in JSON con gli hash del protocollo e dell'istantanea (sezione 13).
 
     Aggiunge ``protocol_sha256`` e ``snapshot_sha256`` (non c'e' nessuna data: uscita deterministica).
-    Restituisce il dizionario scritto.
+    Restituisce il dizionario scritto. Rifiuta il nome ``bot2_finaliste.json``: quel file lo scrive
+    solo ``write_finalists`` (``HoldoutRefused``).
     """
     path = Path(path)
+    if path.name == FINALISTE_NAME:
+        raise HoldoutRefused(f"{FINALISTE_NAME} si scrive solo con write_finalists, non con write_output")
     body = dict(rs._jsonable(payload))
     body["protocol_sha256"] = protocol_sha256(protocol_path)
     body["snapshot_sha256"] = snapshot_sha
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = "w" if overwrite else "x"
-    with open(path, mode, encoding="utf-8") as fh:
-        fh.write(json.dumps(body, indent=1, sort_keys=True, ensure_ascii=False))
+    _dump_json(path, body, "w" if overwrite else "x")
     return body
 
 
 # --------------------------------------------------------------------------- accesso ai dati e holdout (2, 10)
+
+# Autorizzazione interna: la dà solo ``load_snapshot(holdout=True)``, dopo i controlli e dopo aver
+# creato ``bot2_holdout.json``. Nessun altro file di ``research/bot2_*.py`` deve nominarla
+# (lo verifica un test statico). Non e' una difesa contro codice ostile: e' una barriera contro gli errori.
+_HOLDOUT_GRANT = object()
 
 
 def _folder(folder: Path | str | None) -> Path:
     return Path(folder) if folder is not None else paths.home() / "ricerca"
 
 
+def _validate_finalists(entries) -> None:
+    """Da 1 a ``MAX_FINALISTS`` voci, ciascuna con famiglia, configurazione congelata e DSR >= 0,95,
+    famiglie tutte diverse. ``HoldoutRefused`` altrimenti."""
+    if not isinstance(entries, list) or not entries:
+        raise HoldoutRefused("holdout rifiutato: nessuna finalista (lista vuota o assente)")
+    if len(entries) > MAX_FINALISTS:
+        raise HoldoutRefused(f"holdout rifiutato: {len(entries)} finaliste, al massimo {MAX_FINALISTS}")
+    seen = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            raise HoldoutRefused("holdout rifiutato: una finalista non e' un oggetto")
+        fam, cfg, dsr = e.get("family"), e.get("frozen_config"), e.get("dsr")
+        if not (isinstance(fam, str) and fam.strip() and isinstance(cfg, str) and cfg.strip()):
+            raise HoldoutRefused("holdout rifiutato: ogni finalista vuole famiglia e configurazione congelata")
+        if isinstance(dsr, bool) or not isinstance(dsr, int | float) or not math.isfinite(dsr) \
+                or dsr < DSR_LEVEL:
+            raise HoldoutRefused(f"holdout rifiutato: la finalista {fam} non ha DSR >= {DSR_LEVEL}")
+        if fam in seen:
+            raise HoldoutRefused(f"holdout rifiutato: la famiglia {fam} compare due volte tra le finaliste")
+        seen.add(fam)
+
+
+def _finalists_digest(entries: list, protocol_hash: str) -> str:
+    return canonical_hash({"finalists": entries, FINALISTE_HASH_KEY: protocol_hash})
+
+
+def write_finalists(finalists: list[dict], folder: Path | str | None = None,
+                    protocol_path: Path | str | None = None) -> dict:
+    """Scrive ``bot2_finaliste.json`` UNA volta sola (sezione 9-10). Unico modo valido per aprire l'holdout.
+
+    ``finalists``: da 1 a 2 voci ``{"family", "frozen_config", "dsr", ...}`` con DSR >= 0,95 e famiglie
+    diverse (stesso formato di ``bot2_run``). Una lista vuota si rifiuta: senza finaliste l'holdout
+    non si apre (regola 9.1). L'hash del protocollo si calcola dal file; ``finalists_digest`` e' l'hash
+    canonico di lista e hash del protocollo, e ``check_holdout_access`` lo verifica. Se il file esiste
+    gia' si rifiuta (``HoldoutRefused``) e non si tocca.
+    """
+    if not isinstance(finalists, list | tuple):
+        raise HoldoutRefused("holdout rifiutato: le finaliste devono essere una lista")
+    entries = rs._jsonable(list(finalists))
+    _validate_finalists(entries)
+    folder = _folder(folder)
+    protocol_hash = protocol_sha256(protocol_path)
+    body = {"finalists": entries, FINALISTE_HASH_KEY: protocol_hash, "snapshot_sha256": SNAPSHOT_SHA256,
+            FINALISTE_DIGEST_KEY: _finalists_digest(entries, protocol_hash), "written_by": "write_finalists"}
+    try:
+        _dump_json(folder / FINALISTE_NAME, body, "x")
+    except FileExistsError as exc:
+        raise HoldoutRefused(f"esiste gia' {folder / FINALISTE_NAME}: le finaliste non si riscrivono") from exc
+    return body
+
+
 def check_holdout_access(folder: Path | str | None = None, protocol_path: Path | str | None = None
                          ) -> None:
-    """Solleva ``HoldoutRefused`` se manca ``bot2_finaliste.json``, se l'hash del protocollo scritto
-    li' non e' quello del file attuale, o se esiste gia' ``bot2_holdout.json`` (sezione 10)."""
+    """Solleva ``HoldoutRefused`` se manca ``bot2_finaliste.json``, se non e' leggibile, se l'hash del
+    protocollo scritto li' non e' quello del file attuale, se non contiene da 1 a 2 finaliste valide
+    scritte da ``write_finalists`` (campo ``finalists_digest``), o se esiste gia' ``bot2_holdout.json``
+    (sezione 10)."""
     folder = _folder(folder)
     finalists = folder / FINALISTE_NAME
     if not finalists.is_file():
         raise HoldoutRefused(f"holdout rifiutato: manca {finalists}")
     try:
-        written = json.loads(finalists.read_text(encoding="utf-8")).get(FINALISTE_HASH_KEY)
-    except (OSError, ValueError, AttributeError) as exc:
+        body = json.loads(finalists.read_text(encoding="utf-8"))
+        if not isinstance(body, dict):
+            raise ValueError("non e' un oggetto JSON")
+    except (OSError, ValueError) as exc:
         raise HoldoutRefused(f"holdout rifiutato: {FINALISTE_NAME} illeggibile ({exc})") from exc
+    written = body.get(FINALISTE_HASH_KEY)
     if written != protocol_sha256(protocol_path):
         raise HoldoutRefused("holdout rifiutato: l'hash del protocollo in "
                              f"{FINALISTE_NAME} non e' quello del file attuale")
+    entries = body.get("finalists")
+    _validate_finalists(entries)
+    if body.get(FINALISTE_DIGEST_KEY) != _finalists_digest(entries, written):
+        raise HoldoutRefused(f"holdout rifiutato: {FINALISTE_NAME} non e' quello scritto da write_finalists "
+                             "(impronta delle finaliste diversa)")
     if (folder / HOLDOUT_NAME).exists():
         raise HoldoutRefused(f"holdout rifiutato: esiste gia' {folder / HOLDOUT_NAME}")
 
 
 def write_holdout_marker(info: dict, folder: Path | str | None = None,
                          protocol_path: Path | str | None = None) -> dict:
-    """Scrive ``bot2_holdout.json`` (con data e ora) alla fine del giro dell'holdout. Rifiuta se esiste."""
+    """Crea ``bot2_holdout.json`` (con data e ora) in modo ESCLUSIVO: se esiste gia' si rifiuta.
+
+    Lo chiama ``load_snapshot(holdout=True)`` nel momento in cui apre l'holdout, non a fine giro: un
+    giro interrotto brucia comunque l'unica lettura. I risultati del giro vanno in un altro file.
+    """
     from datetime import datetime
 
     folder = _folder(folder)
-    body = dict(info, written_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+    body = dict(info, opened_at=datetime.now().astimezone().isoformat(timespec="seconds"))
     try:
         return write_output(folder / HOLDOUT_NAME, body, protocol_path=protocol_path, overwrite=False)
     except FileExistsError as exc:
-        raise HoldoutRefused(f"esiste gia' {folder / HOLDOUT_NAME}") from exc
+        raise HoldoutRefused(f"holdout rifiutato: esiste gia' {folder / HOLDOUT_NAME}") from exc
 
 
 def assemble_table(raw: pd.DataFrame) -> pd.DataFrame:
@@ -234,29 +318,50 @@ def assemble_table(raw: pd.DataFrame) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class Data:
-    """Dati caricati: ``table`` (US, INTL, BOND, IRX, TBILL dal 1996-04-29) e se include l'holdout."""
+    """Dati caricati: ``table`` (US, INTL, BOND, IRX, TBILL dal 1996-04-29) e se include l'holdout.
+
+    Vale per tutte le famiglie, anche con ``Data`` costruita a mano: nessuna data dopo il 2019-12-31
+    senza ``holdout`` (``HoldoutRefused``) e ``holdout=True`` solo con l'autorizzazione che da'
+    ``load_snapshot``. ``grant`` e' quell'autorizzazione: non va passata da fuori del nucleo.
+    """
 
     table: pd.DataFrame
     holdout: bool
     snapshot_sha256: str | None = None
     raw: pd.DataFrame | None = field(default=None, repr=False)   # righe grezze (gia' tagliate)
+    grant: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        if self.holdout and self.grant is not _HOLDOUT_GRANT:
+            raise HoldoutRefused("holdout=True senza autorizzazione: i dati dopo il 2019-12-31 "
+                                 "si leggono solo con load_snapshot(holdout=True) (sezione 10)")
+        if not self.holdout:
+            for frame in (self.table, self.raw):
+                if frame is not None and len(frame) and frame.index.max() > pd.Timestamp(BASE_END):
+                    raise HoldoutRefused("la tabella contiene date dopo il 2019-12-31 senza accesso "
+                                         "all'holdout (sezione 10)")
 
     @property
     def market(self) -> Market:
         return market_of(self.table)
 
     def instruments(self, scenario: Scenario | None = None) -> Instruments:
-        return build_instruments(self.table, scenario or Scenario())
+        return build_instruments(self.table, scenario or Scenario(), _grant=self.grant)
 
 
-def build_data(raw: pd.DataFrame, *, holdout: bool = False, snapshot_sha256: str | None = None) -> Data:
+def build_data(raw: pd.DataFrame, *, holdout: bool = False, snapshot_sha256: str | None = None,
+               _grant: object = None) -> Data:
     """Da una tabella grezza (colonne US, INTL, BOND, IRX) a ``Data``, tagliando al 2019-12-31 se
-    ``holdout`` e' falso. Il taglio avviene PRIMA di qualunque calcolo."""
+    ``holdout`` e' falso. Il taglio avviene PRIMA di qualunque calcolo. ``holdout=True`` e'
+    rifiutato (``HoldoutRefused``) senza l'autorizzazione interna ``_grant`` di ``load_snapshot``."""
     if list(raw.columns) != RAW_COLUMNS:
         raise ValueError(f"colonne attese {RAW_COLUMNS}, trovate {list(raw.columns)}")
+    if holdout and _grant is not _HOLDOUT_GRANT:
+        raise HoldoutRefused("build_data(holdout=True) senza autorizzazione: usare "
+                             "load_snapshot(holdout=True) (sezione 10)")
     if not holdout:
         raw = raw.loc[: pd.Timestamp(BASE_END)]
-    return Data(assemble_table(raw), holdout, snapshot_sha256, raw)
+    return Data(assemble_table(raw), holdout, snapshot_sha256, raw, _grant if holdout else None)
 
 
 def load_snapshot(holdout: bool = False, *, folder: Path | str | None = None,
@@ -264,9 +369,10 @@ def load_snapshot(holdout: bool = False, *, folder: Path | str | None = None,
                   protocol_path: Path | str | None = None) -> Data:
     """Legge l'istantanea, verifica l'hash e restituisce i dati fino al 2019-12-31.
 
-    Con ``holdout=True`` restituisce anche le righe successive, ma solo se esiste
-    ``bot2_finaliste.json`` con l'hash del protocollo corretto e NON esiste ``bot2_holdout.json``
-    (``HoldoutRefused`` altrimenti). Chi usa l'holdout deve chiamare poi ``write_holdout_marker``.
+    Con ``holdout=True`` restituisce anche le righe successive, ma solo se ``bot2_finaliste.json`` e'
+    valido (``check_holdout_access``) e NON esiste ``bot2_holdout.json``. Dopo i controlli e la verifica
+    dell'hash dell'istantanea, ``bot2_holdout.json`` si crea in modo esclusivo PRIMA di leggere
+    i dati: l'holdout si legge una volta sola, anche se il giro poi si interrompe.
     ``folder``, ``name``, ``expected_sha256`` e ``protocol_path`` servono ai test (file temporanei).
     """
     folder = _folder(folder)
@@ -276,9 +382,13 @@ def load_snapshot(holdout: bool = False, *, folder: Path | str | None = None,
     got = _sha256_bytes(blob)
     if got != expected_sha256:
         raise SnapshotHashError(f"hash dell'istantanea {got} diverso da {expected_sha256}")
+    if holdout:
+        write_holdout_marker({"stato": "holdout aperto: dati dopo il 2019-12-31 letti"}, folder,
+                             protocol_path)
     raw = pd.read_csv(io.BytesIO(blob), index_col=0, parse_dates=True)
     raw.index = pd.DatetimeIndex(raw.index)
-    return build_data(raw, holdout=holdout, snapshot_sha256=got)
+    return build_data(raw, holdout=holdout, snapshot_sha256=got,
+                      _grant=_HOLDOUT_GRANT if holdout else None)
 
 
 # --------------------------------------------------------------------------- mercato e strumenti (2.2-2.5)
@@ -367,15 +477,26 @@ class Instruments:
     drag: pd.DataFrame
     ruin: dict
     scenario: Scenario
+    grant: object = field(default=None, repr=False, compare=False)   # autorizzazione dell'holdout (interna)
 
 
-def build_instruments(table: pd.DataFrame, scenario: Scenario | None = None) -> Instruments:
+def _refuse_late_dates(last, grant: object, what: str) -> None:
+    """Difesa in profondita': date dopo il 2019-12-31 solo con l'autorizzazione di ``load_snapshot``."""
+    if last is not None and last > pd.Timestamp(BASE_END) and grant is not _HOLDOUT_GRANT:
+        raise HoldoutRefused(f"{what} contiene date dopo il 2019-12-31 senza accesso all'holdout "
+                             "(sezione 10)")
+
+
+def build_instruments(table: pd.DataFrame, scenario: Scenario | None = None, *,
+                      _grant: object = None) -> Instruments:
     """Costruisce i 10 strumenti dalla tabella comune (sezioni 2.3 e 2.4).
 
     M1: ``P_k,t = P_k,t-1 * max(0, 1 + k r - (k-1)(rf + s dd/365))``.
     M2: ``max(0, 1 + k r - k (IRX_{t-1}/100 + m) dd/365 - c_cfd k (k-1) |r| / (1 + k r))``.
-    La leva si riazzera ogni giorno; una rovina e' assorbente.
+    La leva si riazzera ogni giorno; una rovina e' assorbente. Rifiuta tabelle con date dopo il
+    2019-12-31 se non vengono da ``Data`` autorizzata (``HoldoutRefused``).
     """
+    _refuse_late_dates(table.index.max() if len(table) else None, _grant, "la tabella")
     sc = scenario or Scenario()
     mk = market_of(table)
     prices = {"TBILL": table["TBILL"] if sc.model == "M1" else pd.Series(1.0, index=table.index)}
@@ -407,7 +528,7 @@ def build_instruments(table: pd.DataFrame, scenario: Scenario | None = None) -> 
     dr = pd.DataFrame(drag).reindex(columns=RISKY).fillna(0.0)
     for a in ASSET_NAMES:
         dr[f"{a}1"] = 0.0
-    return Instruments(px, dr[RISKY], ruin, sc)
+    return Instruments(px, dr[RISKY], ruin, sc, _grant)
 
 
 # --------------------------------------------------------------------------- regole: giorni e pesi (3)
@@ -577,6 +698,8 @@ def simulate_targets(instruments: Instruments, targets: pd.DataFrame, *, start: 
     """
     if int(lag) != lag or lag < 1:
         raise ValueError("il ritardo di esecuzione deve essere >= 1 barra")
+    _refuse_late_dates(instruments.prices.index.max() if len(instruments.prices) else None,
+                       instruments.grant, "gli strumenti")
     sc = instruments.scenario
     tg = complete_targets(targets)
     used = [c for c in INSTRUMENTS if (tg[c].to_numpy() != 0).any() or c == "TBILL"]
@@ -664,15 +787,25 @@ def benchmark_a(r_us: pd.Series, scenario: Scenario) -> pd.Series:
 
 def benchmark_b(r_us: pd.Series, mk: Market, scenario: Scenario, k: float) -> pd.Series:
     """S&P 500 a pari volatilita' con esposizione ``k`` riazzerata ogni giorno, senza costi di
-    negoziazione. M1: ``k r + (1-k) rf - max(k-1,0) s dd/365``. M2: ``k r - 1{k>1} k (IRX/100 + m) dd/365``
-    con liquidita' a 0."""
+    negoziazione (sezione 6, v1.1). M1: ``k r + (1-k) rf - max(k-1,0) s dd/365``. M2: ``k r - N(k)
+    (IRX_{t-1}/100 + m) dd/365`` con liquidita' a 0 e ``N`` il nozionale CFD della mescola della
+    sezione 3 (``cfd_notional``): lo stesso finanziamento della strategia a pari esposizione."""
     dd = mk.dd.reindex(r_us.index)
     if scenario.model == "M1":
         rf = mk.rf.reindex(r_us.index)
         return k * r_us + (1.0 - k) * rf - max(k - 1.0, 0.0) * scenario.s * dd / 365.0
     irx = mk.irx_prev.reindex(r_us.index)
-    fin = k * (irx / 100.0 + scenario.m) * dd / 365.0 if k > 1.0 else 0.0
-    return k * r_us - fin
+    return k * r_us - cfd_notional(k) * (irx / 100.0 + scenario.m) * dd / 365.0
+
+
+def cfd_notional(k: float) -> float:
+    """Nozionale CFD (in frazione del capitale) della mescola della sezione 3 con esposizione ``k``:
+    0 per k <= 1; ``2(k-1)`` (k-1 in US2, a leva 2) per 1 < k <= 2; ``k`` per k > 2. Continua in 1 e 2."""
+    if k <= 1.0:
+        return 0.0
+    if k <= 2.0:
+        return 2.0 * (k - 1.0)
+    return float(k)
 
 
 def compare(r_s: pd.Series, mk: Market, scenario: Scenario, start: str | None = None,

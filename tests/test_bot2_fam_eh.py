@@ -28,7 +28,7 @@ _SPEC.loader.exec_module(fam)
 core = fam.core                      # lo stesso modulo che usa la famiglia (niente doppioni di classi)
 
 SEED = core.SEED_TESTS               # 20261127
-FROZEN_PROTOCOL_SHA = "ff99596d067e39ebbe7ea8e6f78c40686f3ec9361608a37ad894eb7232995eea"
+FROZEN_PROTOCOL_SHA = "62e75a50fb57b029d8a4b8b460b47542f908dc6bd9b697fc5195851d3afc950f"
 E_IDS = [f"E{i}" for i in range(1, 9)]
 NTHS = (None, 3, 7, 11, 15)
 
