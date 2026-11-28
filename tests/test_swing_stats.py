@@ -17,6 +17,7 @@ from research import swing_engine as se, swing_stats as ss
 
 PHI = NormalDist().cdf
 HAND_D = np.array([0.011, -0.009, 0.011, -0.009])  # media 0,001; scarti +-0,01; T = 4
+TRIALS40 = [-0.05] * 20 + [0.05] * 20  # gli SR giornalieri delle 40 prove (A2)
 
 
 # --------------------------------------------------------------------------------------
@@ -32,16 +33,17 @@ def test_expected_max_factor_matches_the_values_quoted_in_the_prereg():
 def test_deflated_sharpe_by_hand_on_a_four_point_series():
     # SR = 0,001 / (0,01 sqrt(4/3)) = 0,0866; kurt = 1 e skew = 0 (due punti simmetrici);
     # rho_1..3 = -0,75, 0,5, -0,25 => VIF < 1 => 1 e T_eff = 4;
-    # V (ddof=1) di [-0,05; 0,05] = 0,005 => SR0 = sqrt(0,005) x 2,189 = 0,1548;
-    # z = (0,0866 - 0,1548) x sqrt(3) / sqrt(1) = -0,1181; DSR = Phi(z) = 0,453
-    out = ss.deflated_sharpe(HAND_D, [-0.05, 0.05], N=40)
+    # 40 prove: 20 con SR = -0,05 e 20 con SR = +0,05 => V (ddof=1) = 40 x 0,0025 / 39 = 0,0025641
+    # => SR0 = sqrt(0,0025641) x 2,1895 = 0,11087;
+    # z = (0,0866 - 0,11087) x sqrt(3) / sqrt(1) = -0,0420; DSR = Phi(z) = 0,483
+    out = ss.deflated_sharpe(HAND_D, TRIALS40, N=40)
     assert out["sr"] == pytest.approx(0.001 / (0.01 * math.sqrt(4 / 3)))
-    assert out["var_trials"] == pytest.approx(0.005)
-    assert out["vif"] == 1.0 and out["t_eff"] == 4.0 and out["T"] == 4
+    assert out["var_trials"] == pytest.approx(0.1 / 39)
+    assert out["vif"] == 1.0 and out["t_eff"] == 4.0 and out["T"] == 4 and out["N"] == 40
     assert out["skew"] == pytest.approx(0.0, abs=1e-12) and out["kurt"] == pytest.approx(1.0)
-    assert out["sr0"] == pytest.approx(0.154786, abs=1e-4)
-    assert out["z"] == pytest.approx(-0.1181, abs=5e-4)
-    assert out["dsr"] == pytest.approx(0.453, abs=1e-3)
+    assert out["sr0"] == pytest.approx(0.110869, abs=1e-4)
+    assert out["z"] == pytest.approx(-0.04203, abs=5e-4)
+    assert out["dsr"] == pytest.approx(0.4832, abs=1e-3)
 
 
 def test_autocorrelation_inflation_matches_a_naive_loop_implementation():
@@ -74,12 +76,15 @@ def test_dsr_is_high_for_a_strong_effect_and_low_when_trials_are_noisy():
     calm = ss.deflated_sharpe(d, rng.normal(0.0, 0.01, 40), N=40)  # V piccola: SR0 ~ 0,02
     wild = ss.deflated_sharpe(d, rng.normal(0.0, 0.08, 40), N=40)  # V grande: SR0 ~ 0,17
     assert calm["dsr"] > 0.99 and wild["dsr"] < 0.5
-    assert ss.deflated_sharpe(d, rng.normal(0, 0.03, 40), N=54)["sr0"] > ss.deflated_sharpe(
-        d, rng.normal(0, 0.03, 40), N=40)["sr0"] * 0.9  # N = 54 alza il fattore (2,31 contro 2,19)
+    trials = rng.normal(0, 0.03, 40)
+    sens = ss.deflated_sharpe(d, trials, N=40, sensitivity_N=54)
+    base = ss.deflated_sharpe(d, trials, N=40)
+    assert sens["sr0"] == base["sr0"] and sens["dsr"] == base["dsr"]  # gli esiti decisivi non cambiano
+    assert sens["sensitivity"]["N"] == 54 and sens["sensitivity"]["sr0"] > base["sr0"]  # 2,31 > 2,19
 
 
 def test_dsr_handles_flat_series_without_crashing():
-    out = ss.deflated_sharpe(np.zeros(50), [0.01, -0.01], N=40)
+    out = ss.deflated_sharpe(np.zeros(50), TRIALS40, N=40)
     assert math.isnan(out["dsr"])
 
 
@@ -132,7 +137,7 @@ def test_stationary_bootstrap_mean_block_length_is_about_L():
 # --------------------------------------------------------------------------------------
 
 
-def planted(K=6, T=400, effect=0.0, seed=5):
+def planted(K=40, T=400, effect=0.0, seed=5):
     rng = np.random.default_rng(seed)
     D = rng.normal(0.0, 0.01, (K, T))
     D[0] += effect
@@ -155,12 +160,12 @@ def test_reality_check_does_not_reject_pure_noise_and_is_deterministic():
 
 
 def test_reality_check_statistics_follow_the_formulas_of_6_3():
-    D = planted(K=3, T=120, effect=0.001, seed=9)
+    D = planted(K=40, T=120, effect=0.001, seed=9)
     key, B, L = (2, 0, 0, 3), 50, 10
     rc = ss.reality_check(D, B=B, L=L, seed_key=key)
     idx = naive_bootstrap(120, B, L, key)
     dbar = D.mean(axis=1)
-    star = np.array([[D[k, i].mean() for k in range(3)] for i in idx])  # (B, K)
+    star = np.array([[D[k, i].mean() for k in range(40)] for i in idx])  # (B, K)
     omega = np.sqrt(np.mean((math.sqrt(120) * (star - dbar)) ** 2, axis=0))
     t = math.sqrt(120) * dbar / omega
     m_star = (math.sqrt(120) * (star - dbar) / omega).max(axis=1)
@@ -174,7 +179,7 @@ def test_reality_check_statistics_follow_the_formulas_of_6_3():
 
 
 def test_reality_check_tolerates_a_constant_series():
-    D = planted(K=3, T=100)
+    D = planted(K=40, T=100)
     D[2] = 0.0
     rc = ss.reality_check(D, B=40, L=10, seed_key=(2, 0, 0, 3))
     assert rc["t"][2] == 0.0 and not rc["significant"][2]
@@ -325,3 +330,68 @@ def test_truncation_dates_are_seeded_unique_and_sorted():
     b = ss.truncation_dates(CAL, (3, 1, 1, 3), 200, min_index=252)
     c = ss.truncation_dates(CAL, (3, 2, 1, 3), 200, min_index=252)
     assert a == b and a != c and len(set(a)) == 200 and a == sorted(a) and a[0] >= CAL[252]
+
+
+# --------------------------------------------------------------------------------------
+# A2: la correzione per test multipli vuole TUTTE le 40 prove (2.8, 6.2, 6.3)
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("k", [1, 5, 39, 41, 54])
+def test_deflated_sharpe_refuses_a_trial_count_other_than_forty(k):
+    d = np.random.default_rng(0).normal(0.0005, 0.01, 300)
+    with pytest.raises(ss.TrialCountError, match="serie"):
+        ss.deflated_sharpe(d, np.zeros(k) + np.linspace(-0.05, 0.05, k), N=40)
+
+
+@pytest.mark.parametrize("n", [5, 39, 54])
+def test_deflated_sharpe_refuses_n_other_than_forty_even_with_forty_series(n):
+    d = np.random.default_rng(0).normal(0.0005, 0.01, 300)
+    with pytest.raises(ss.TrialCountError, match="N ="):
+        ss.deflated_sharpe(d, TRIALS40, N=n)  # il 54 e' solo ``sensitivity_N``
+
+
+def test_deflated_sharpe_refuses_non_finite_trials_and_a_wrong_sensitivity():
+    d = np.random.default_rng(0).normal(0.0005, 0.01, 300)
+    bad = np.array(TRIALS40, dtype=float)
+    bad[3] = np.nan
+    with pytest.raises(ss.TrialCountError, match="finiti"):
+        ss.deflated_sharpe(d, bad, N=40)
+    with pytest.raises(ValueError, match="sensitivity_N"):
+        ss.deflated_sharpe(d, TRIALS40, N=40, sensitivity_N=45)
+
+
+@pytest.mark.parametrize("k", [1, 5, 10, 39, 41])
+def test_reality_check_and_spa_refuse_fewer_or_more_than_forty_series(k):
+    D = planted(K=k, T=200, effect=0.003)
+    with pytest.raises(ss.TrialCountError, match="serie"):
+        ss.reality_check(D, B=20, L=20, seed_key=(2, 0, 0, 3))
+
+
+def test_reality_check_refuses_n_other_than_forty_and_non_finite_series():
+    D = planted(K=40, T=200)
+    with pytest.raises(ss.TrialCountError, match="N ="):
+        ss.reality_check(D, B=20, L=20, seed_key=(2, 0, 0, 3), N=5)
+    D[4, 7] = np.nan
+    with pytest.raises(ss.TrialCountError, match="finite"):
+        ss.reality_check(D, B=20, L=20, seed_key=(2, 0, 0, 3))
+
+
+def test_forty_noise_series_pass_max_t_spa_and_dsr_rarely_under_the_null():
+    """Sotto H0 (40 serie di puro rumore) la migliore passa i test deflazionati di rado.
+
+    Seme fisso, 100 ripetizioni piccole (T = 500, B = 200). Il reality check del prereg non e' esatto
+    (REVISIONE L7: circa 7-8% con la scelta della migliore), quindi si chiede solo che sia prudente:
+    max-t e SPA insieme <= 15%, DSR >= 0,95 <= 5%. Con le sole 5 scelte la funzione non parte.
+    """
+    rng = np.random.default_rng(20261127)
+    reps, rc_pass, dsr_pass = 100, 0, 0
+    for _ in range(reps):
+        D = rng.normal(0.0, 0.01, (40, 500))
+        sr = D.mean(axis=1) / D.std(axis=1, ddof=1)
+        best = int(np.argmax(sr))
+        rc = ss.reality_check(D, B=200, L=20, seed_key=(2, 0, 0, 3))
+        rc_pass += bool(rc["significant"][best] and rc["p_spa"] <= 0.05)
+        dsr_pass += ss.deflated_sharpe(D[best], sr, N=40)["dsr"] >= 0.95
+    assert rc_pass / reps <= 0.15
+    assert dsr_pass / reps <= 0.05

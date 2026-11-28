@@ -16,11 +16,33 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from research.swing_engine import SwingCosts, aligned_bars, make_rng, trade_economics
+from research.swing_engine import (
+    HOLDOUT_START,
+    N_TRIALS,
+    SwingCosts,
+    aligned_bars,
+    make_rng,
+    require_holdout_open,
+    trade_economics,
+)
 
 EULER_GAMMA = 0.5772156649
 _N01 = NormalDist()
 BARTLETT_LAGS = 20  # 6.2: la tenuta massima
+SENSITIVITY_N = 54  # 2.8: sola sensibilita' informativa del DSR (le 40 + Bollinger + swing del 21/11)
+
+
+class TrialCountError(ValueError):
+    """A2: la correzione per test multipli non ha ricevuto TUTTE le N = 40 prove."""
+
+
+def _require_all_trials(n_trials: int, count: int, what: str) -> None:
+    """Rifiuta N != 40 e un numero di serie diverso da N (nessuna scorciatoia con le 5 scelte)."""
+    if int(n_trials) != N_TRIALS:
+        raise TrialCountError(f"{what}: N = {n_trials}, la correzione decisiva usa N = {N_TRIALS} (2.8)")
+    if count != N_TRIALS:
+        raise TrialCountError(
+            f"{what}: ricevute {count} serie, servono tutte e {N_TRIALS} le configurazioni (6.2, 6.3)")
 
 
 def _phi(x: float) -> float:
@@ -70,26 +92,40 @@ def _psr_z(sr: float, sr_bench: float, t_eff: float, g3: float, g4: float) -> fl
 
 
 def deflated_sharpe(d: Sequence[float] | np.ndarray, sr_trials: Sequence[float] | np.ndarray,
-                    N: int = 40) -> dict[str, Any]:
+                    N: int = N_TRIALS, *, sensitivity_N: int | None = None) -> dict[str, Any]:
     """DSR (Bailey e Lopez de Prado 2014) sulla serie d, come in 6.2. Tutto in unita' giornaliere.
 
-    ``sr_trials``: gli SR giornalieri delle N configurazioni nello stesso blocco (varianza con
-    ddof=1). ``N`` entra solo nel fattore di SR0 (40 di default, 54 come sensibilita').
+    A2: ``sr_trials`` deve contenere gli SR giornalieri di TUTTE le N = 40 configurazioni dello
+    stesso blocco (varianza con ddof=1) e ``N`` deve valere 40, altrimenti ``TrialCountError``: mai
+    le sole 5 scelte per famiglia. ``sensitivity_N`` (solo 54) aggiunge al risultato la chiave
+    ``sensitivity`` con SR0 e DSR calcolati con quel N, senza cambiare gli esiti decisivi.
     """
+    srt = np.asarray(sr_trials, dtype=float).ravel()
+    _require_all_trials(N, len(srt), "deflated_sharpe")
+    if not np.all(np.isfinite(srt)):
+        raise TrialCountError("deflated_sharpe: gli SR delle prove devono essere tutti finiti")
+    if sensitivity_N is not None and int(sensitivity_N) != SENSITIVITY_N:
+        raise ValueError(f"sensitivity_N ammesso solo {SENSITIVITY_N}")
     x = np.asarray(d, dtype=float)
     T = len(x)
     sd = float(x.std(ddof=1))
     sr = float(x.mean() / sd) if sd > 0 else math.nan
-    v = float(np.var(np.asarray(sr_trials, dtype=float), ddof=1))
+    v = float(np.var(srt, ddof=1))
     sr0 = math.sqrt(v) * expected_max_sr_factor(N)
     vif = variance_inflation(x)
     t_eff = T / vif
     g3, g4 = moments(x)
     z = _psr_z(sr, sr0, t_eff, g3, g4)
-    return {
+    out = {
         "sr": sr, "sr0": sr0, "var_trials": v, "vif": vif, "t_eff": t_eff, "skew": g3,
-        "kurt": g4, "z": z, "dsr": _phi(z) if z == z else math.nan, "T": T, "N": N,
+        "kurt": g4, "z": z, "dsr": _phi(z) if z == z else math.nan, "T": T, "N": int(N),
     }
+    if sensitivity_N is not None:
+        sr0_s = math.sqrt(v) * expected_max_sr_factor(int(sensitivity_N))
+        z_s = _psr_z(sr, sr0_s, t_eff, g3, g4)
+        out["sensitivity"] = {"N": int(sensitivity_N), "sr0": sr0_s, "z": z_s,
+                              "dsr": _phi(z_s) if z_s == z_s else math.nan}
+    return out
 
 
 def probabilistic_sharpe(r: Sequence[float] | np.ndarray) -> dict[str, Any]:
@@ -140,11 +176,12 @@ def _bootstrap_means(D: np.ndarray, idx: np.ndarray) -> np.ndarray:
 
 
 def reality_check(D: np.ndarray, B: int = 2000, L: float = 20, seed_key: Sequence[int] = (2, 0, 0, 3),
-                  alpha: float = 0.05) -> dict[str, Any]:
+                  alpha: float = 0.05, N: int = N_TRIALS) -> dict[str, Any]:
     """Reality check max-t a passo singolo (White 2000) e SPA consistente (Hansen 2005).
 
     ``D`` e' (K, T): una riga per configurazione, la serie d = r - w x r_SPY di 6.1. Stessi
-    indici per tutte le righe. Si ha ω_k² = (1/B) Σ_b (√T (d̄*_kb - d̄_k))², t_k = √T d̄_k / ω_k.
+    indici per tutte le righe. A2: ``N`` deve valere 40 e ``D`` deve avere TUTTE le 40 righe (K = 40,
+    tutte finite), altrimenti ``TrialCountError``: il max-t e lo SPA non si fanno sulle 5 scelte. Si ha ω_k² = (1/B) Σ_b (√T (d̄*_kb - d̄_k))², t_k = √T d̄_k / ω_k.
     ``significant[k]`` vale t_k > quantile (1-alpha) di M*_b = max_k √T (d̄*_kb - d̄_k) / ω_k.
     ``p_spa`` e' la quota di T*_b >= T_SPA.
 
@@ -155,6 +192,9 @@ def reality_check(D: np.ndarray, B: int = 2000, L: float = 20, seed_key: Sequenc
     if D.ndim != 2:
         raise ValueError("D deve essere (K, T)")
     K, T = D.shape
+    _require_all_trials(N, K, "reality_check")
+    if not np.all(np.isfinite(D)):
+        raise TrialCountError("reality_check: le 40 serie devono essere tutte finite e della stessa durata")
     idx = stationary_bootstrap_indices(T, B, L, seed_key)
     dbar = D.mean(axis=1)
     star = _bootstrap_means(D, idx)  # (B, K)
@@ -207,6 +247,8 @@ def c1_shift_test(
     ``data``: CSV grezzi o frame di ``clean_frame``. ``calendar``: le date del blocco.
     """
     T = len(calendar)
+    if T and pd.Timestamp(calendar[-1]) >= HOLDOUT_START:  # M1: lo stesso cancello di simulate_swing
+        require_holdout_open(None, {tk: data[tk] for tk in sorted(trades["ticker"].unique())})
     S = np.arange(min_shift, T - min_shift + 1)
     if len(S) == 0:
         raise ValueError(f"calendario troppo corto per C1: T={T} < {2 * min_shift}")

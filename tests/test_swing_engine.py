@@ -891,36 +891,191 @@ def write_snapshot(root, with_manifest=True, tweak=None):
 UNIVERSE = {"SPY": "G3", "AAA": "G1"}
 
 
-def test_loader_cuts_at_2019_12_31_when_holdout_is_closed(tmp_path):
-    write_snapshot(tmp_path)
-    snap = se.load_snapshot(tmp_path, tickers=UNIVERSE, finalists_path=tmp_path / "finaliste.json")
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
+    """Percorsi del cancello su una cartella temporanea: lo snapshot sta in ``snap/``."""
+    monkeypatch.setattr(se, "FINALISTS_PATH", tmp_path / "finaliste.json")
+    monkeypatch.setattr(se, "HOLDOUT_OPENED_PATH", tmp_path / "holdout_aperto.json")
+    monkeypatch.setitem(se.UNIVERSES, "U_S", frozenset({"AAA"}))  # ticker sintetico
+    root = tmp_path / "snap"
+    write_snapshot(root)
+    return root
+
+
+FIN_A = {"config_id": "F1-1", "family": "F1", "params": {"N": 5, "universe": "U_S"}}
+FIN_B = {"config_id": "F4-2", "family": "F4", "params": {"H": 5, "universe": "U_E"}}
+
+
+def freeze(root, finalists=(FIN_A,)):
+    closed = se.load_snapshot(root, tickers=UNIVERSE)  # holdout chiuso: taglio al 2019-12-31
+    return se.freeze_finalists(list(finalists), closed.data)
+
+
+def frozen_rule(fin=FIN_A, **override):
+    rule = Scripted(Env(5), family=fin["family"], params=dict(fin["params"]))
+    rule.config_id = fin["config_id"]
+    for k, v in override.items():
+        setattr(rule, k, v)
+    return rule
+
+
+def test_loader_cuts_at_2019_12_31_when_holdout_is_closed(gate):
+    snap = se.load_snapshot(gate, tickers=UNIVERSE)
     assert snap.data["SPY"].index.max() == pd.Timestamp("2019-12-31")
     assert snap.aux["VIX"].index.max() == pd.Timestamp("2019-12-31") and "SPY" in snap.aux
+    assert not se.HOLDOUT_OPENED_PATH.exists()
 
 
-def test_loader_refuses_holdout_dates_without_flag_or_without_finalists_file(tmp_path):
-    write_snapshot(tmp_path)
-    fin = tmp_path / "finaliste.json"
+def test_without_finaliste_every_access_from_2020_fails(gate):
+    """M1: nessun accesso a barre >= 2020-01-02 senza finaliste.json (con o senza flag)."""
+    for end in ("2020-03-31", "2020-01-02"):
+        with pytest.raises(se.HoldoutLocked):  # senza flag
+            se.load_snapshot(gate, end, tickers=UNIVERSE)
+    for end in ("2020-03-31", "2020-01-02", None):
+        with pytest.raises(se.HoldoutLocked, match="finaliste.json"):  # flag senza file
+            se.load_snapshot(gate, end, tickers=UNIVERSE, holdout_unlocked=True)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+    closed = se.load_snapshot(gate, tickers=UNIVERSE)
+    rule = frozen_rule()
+    for flag in (False, True):
+        with pytest.raises(se.HoldoutLocked):
+            se.simulate_swing(closed.data, closed.aux, closed.groups, rule, ZERO,
+                              start="2020-01-02", end="2020-03-31", holdout_unlocked=flag)
+        with pytest.raises(se.HoldoutLocked):
+            se.snapshot_signals(closed.data, closed.aux, closed.groups, rule, "2020-02-03",
+                                holdout_unlocked=flag)
+    cal = pd.bdate_range("2020-01-02", "2020-03-31")
     with pytest.raises(se.HoldoutLocked):
-        se.load_snapshot(tmp_path, "2020-03-31", tickers=UNIVERSE, finalists_path=fin)
-    with pytest.raises(se.HoldoutLocked):  # flag senza file
-        se.load_snapshot(tmp_path, "2020-01-02", tickers=UNIVERSE, finalists_path=fin,
-                         holdout_unlocked=True)
-    fin.write_text("{}", encoding="utf-8")
-    with pytest.raises(se.HoldoutLocked):  # file senza flag
-        se.load_snapshot(tmp_path, "2020-01-02", tickers=UNIVERSE, finalists_path=fin)
-    snap = se.load_snapshot(tmp_path, "2020-03-31", tickers=UNIVERSE, finalists_path=fin,
-                            holdout_unlocked=True)
+        se.c2_equal_weight_returns(closed.data, closed.groups, cal, ["AAA"], "U_S")
+    trades = pd.DataFrame({"ticker": ["AAA"], "group": ["G1"]})
+    with pytest.raises(se.HoldoutLocked):
+        ss.c1_shift_test(trades, cal, closed.data, ZERO, (1, 1, 1, 4))
+
+
+def test_snapshot_signals_refuses_data_with_bars_from_2020_even_for_an_earlier_date(gate):
+    freeze(gate)
+    snap = se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)  # apre l'holdout
+    se.HOLDOUT_OPENED_PATH.unlink()  # come se non fosse stato mai aperto
+    with pytest.raises(se.HoldoutLocked, match="holdout_unlocked"):
+        se.snapshot_signals(snap.data, snap.aux, snap.groups, frozen_rule(), "2019-12-20")
+
+
+@pytest.mark.parametrize("breakage", [
+    "not-json", "missing-extra", "three-finalists", "same-family", "bad-config-id", "prereg-sha",
+    "bad-fingerprint", "empty-ticker-prints",
+])
+def test_invalid_finaliste_never_opens_the_holdout(gate, breakage):
+    freeze(gate, (FIN_A, FIN_B) if breakage == "same-family" else (FIN_A,))
+    path = se.FINALISTS_PATH
+    if breakage == "not-json":
+        path.write_text("{", encoding="utf-8")
+    else:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        fins = doc["params"]["finalists"]
+        if breakage == "missing-extra":
+            del doc["extra"]
+        elif breakage == "three-finalists":
+            doc["params"]["finalists"] = [dict(fins[0], config_id=f"F{k}-1", family=f"F{k}")
+                                          for k in (1, 2, 3)]
+        elif breakage == "same-family":
+            fins[1].update(config_id="F1-7", family="F1")
+        elif breakage == "bad-config-id":
+            fins[0]["config_id"] = "X-9"
+        elif breakage == "prereg-sha":
+            doc["extra"]["prereg_sha256"] = "0" * 64
+        elif breakage == "bad-fingerprint":
+            doc["fingerprint"] = "abc"
+        elif breakage == "empty-ticker-prints":
+            doc["extra"]["ticker_fingerprints"] = {}
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(se.HoldoutLocked):
+        se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)
+    with pytest.raises(se.HoldoutLocked):
+        se.check_holdout_access("2020-03-31", True)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+
+
+def test_finaliste_with_other_data_or_an_edited_prereg_does_not_open(gate, tmp_path, monkeypatch):
+    freeze(gate)
+    csv = gate / "AAA.csv"  # un dato del 2019 cambia: l'impronta dei dati non coincide piu'
+    original = csv.read_text(encoding="utf-8")
+    csv.write_text(original.replace("2019-12-30,", "2019-12-30,1", 1), encoding="utf-8")
+    with pytest.raises(se.HoldoutLocked, match="AAA|impronta"):
+        se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True, verify=False)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+    csv.write_text(original, encoding="utf-8")
+    fake = tmp_path / "PREREG_SWING.md"  # il documento e' stato toccato: non coincide col suo .sha256
+    fake.write_text(se.PREREG_PATH.read_text(encoding="utf-8") + "\nmodifica", encoding="utf-8")
+    fake_sha = tmp_path / "PREREG_SWING.sha256"
+    fake_sha.write_text(se.PREREG_SHA_PATH.read_text(encoding="utf-8-sig"), encoding="utf-8")
+    monkeypatch.setattr(se, "PREREG_PATH", fake)
+    monkeypatch.setattr(se, "PREREG_SHA_PATH", fake_sha)
+    with pytest.raises(se.HoldoutLocked, match="modificato"):
+        se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+
+
+def test_valid_finaliste_opens_the_holdout_exactly_once(gate):
+    freeze(gate)
+    snap = se.load_snapshot(gate, "2020-03-31", tickers=UNIVERSE, holdout_unlocked=True)
     assert snap.data["SPY"].index.max() == pd.Timestamp("2020-03-31")
+    record = json.loads(se.HOLDOUT_OPENED_PATH.read_text(encoding="utf-8"))
+    assert record["config_ids"] == ["F1-1"] and record["opened"]
+    before = se.HOLDOUT_OPENED_PATH.read_text(encoding="utf-8")
+    for kw in ({"end": "2020-03-31"}, {"end": "2020-01-02"}, {}):  # nessuna seconda apertura
+        with pytest.raises(se.HoldoutAlreadyOpened):
+            se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True, **kw)
+    assert se.HOLDOUT_OPENED_PATH.read_text(encoding="utf-8") == before
+    with pytest.raises(se.HoldoutAlreadyOpened):
+        se.open_holdout(snap.data)
+    closed = se.load_snapshot(gate, tickers=UNIVERSE)  # la selezione resta leggibile (<= 2019-12-31)
+    assert closed.data["SPY"].index.max() == pd.Timestamp("2019-12-31")
 
 
-def test_loader_never_returns_bars_after_the_last_allowed_day(tmp_path):
-    write_snapshot(tmp_path)
-    fin = tmp_path / "finaliste.json"
-    fin.write_text("{}", encoding="utf-8")
-    snap = se.load_snapshot(tmp_path, tickers=UNIVERSE, finalists_path=fin, holdout_unlocked=True,
-                            aux_files={"VIX": "_VIX.csv"})
+def test_loader_never_returns_bars_after_the_last_allowed_day(gate):
+    freeze(gate)
+    snap = se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True, aux_files={"VIX": "_VIX.csv"})
     assert snap.data["SPY"].index.max() <= se.LAST_BAR
+
+
+def test_simulate_and_signals_need_an_opened_holdout_and_a_frozen_rule(gate):
+    freeze(gate)
+    rule = frozen_rule()
+    kw = {"start": "2020-01-02", "end": "2020-03-31", "holdout_unlocked": True}
+    closed = se.load_snapshot(gate, tickers=UNIVERSE)
+    with pytest.raises(se.HoldoutLocked, match="non e' stato aperto"):  # finaliste valido, non aperto
+        se.simulate_swing(closed.data, closed.aux, closed.groups, rule, ZERO, **kw)
+    snap = se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)
+    args = (snap.data, snap.aux, snap.groups)
+    with pytest.raises(se.HoldoutLocked, match="holdout_unlocked"):  # serve anche il flag
+        se.simulate_swing(*args, rule, ZERO, start="2020-01-02", end="2020-03-31")
+    with pytest.raises(se.HoldoutLocked, match="non e' una finalista"):
+        se.simulate_swing(*args, frozen_rule(config_id="F1-2"), ZERO, **kw)
+    with pytest.raises(se.HoldoutLocked, match="parametri diversi"):
+        se.simulate_swing(*args, frozen_rule(params={"N": 6, "universe": "U_S"}), ZERO, **kw)
+    with pytest.raises(se.HoldoutLocked, match="non e' una finalista"):
+        se.snapshot_signals(*args, frozen_rule(config_id="F5-1"), "2020-02-03", holdout_unlocked=True)
+    altered = {**snap.data, "AAA": snap.data["AAA"].assign(Close=snap.data["AAA"]["Close"] * 1.01)}
+    with pytest.raises(se.HoldoutLocked, match="AAA"):
+        se.simulate_swing(altered, snap.aux, snap.groups, rule, ZERO, **kw)
+    res = se.simulate_swing(*args, rule, ZERO, **kw)  # la finalista congelata gira
+    assert res.calendar[0] == pd.Timestamp("2020-01-02")
+    out = se.snapshot_signals(*args, rule, "2020-02-03", holdout_unlocked=True)
+    assert out == {"entries": [], "target": []}
+    cal = pd.bdate_range("2020-01-02", "2020-03-31")
+    trades = pd.DataFrame({"ticker": ["AAA"], "group": ["G1"]})
+    with pytest.raises(ValueError, match="troppo corto"):  # C1 supera il cancello e si ferma sul calendario
+        ss.c1_shift_test(trades, cal, snap.data, ZERO, (1, 1, 1, 4))
+
+
+def test_opened_holdout_is_tied_to_the_finaliste_it_was_opened_with(gate):
+    freeze(gate)
+    snap = se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)
+    se.FINALISTS_PATH.unlink()  # un altro finaliste.json (anche valido) non eredita l'apertura
+    se.freeze_finalists([FIN_B], se.load_snapshot(gate, tickers=UNIVERSE).data)
+    with pytest.raises(se.HoldoutLocked, match="non si riferisce"):
+        se.simulate_swing(snap.data, snap.aux, snap.groups, frozen_rule(FIN_B), ZERO,
+                          start="2020-01-02", end="2020-03-31", holdout_unlocked=True)
 
 
 def test_simulate_refuses_holdout_without_unlock():
@@ -951,17 +1106,137 @@ def test_loader_checks_manifest_sha256_header_and_dates(tmp_path):
         se.load_snapshot(tmp_path / "c", tickers=UNIVERSE, verify=False)
 
 
-def test_loader_g4_is_cut_at_last_common_bar(tmp_path):
+def test_loader_reports_g4_last_common_bar_but_keeps_selection_bars(tmp_path):
     write_snapshot(tmp_path, with_manifest=False)
     (tmp_path / "ucits").mkdir()
-    for name, last in (("U1.L", "2019-12-20"), ("U2.DE", "2019-12-27")):
+    for name, last in (("CSPX.L", "2019-12-20"), ("EXS1.DE", "2019-12-27")):
         idx = pd.bdate_range("2019-11-01", last)
         px = np.full(len(idx), 50.0)
         pd.DataFrame({"Date": idx.strftime("%Y-%m-%d"), "Open": px, "High": px, "Low": px,
                       "Close": px, "Volume": 1.0}).to_csv(tmp_path / "ucits" / f"{name}.csv", index=False)
-    snap = se.load_snapshot(tmp_path, tickers={**UNIVERSE, "U1.L": "G4", "U2.DE": "G4"}, verify=False)
+    snap = se.load_snapshot(tmp_path, tickers={**UNIVERSE, "CSPX.L": "G4", "EXS1.DE": "G4"}, verify=False)
     assert snap.g4_last_common == pd.Timestamp("2019-12-20")
-    assert snap.data["U2.DE"].index.max() == pd.Timestamp("2019-12-20")
+    # N1: con l'holdout chiuso le barre <= 2019-12-31 non si tagliano (impronte per strumento)
+    assert snap.data["EXS1.DE"].index.max() == pd.Timestamp("2019-12-27")
+
+
+def add_ucits(root, missing_days):
+    """Aggiunge due UCITS allo snapshot (e al manifest): ``missing_days`` = {ticker: date senza barra}."""
+    (root / "ucits").mkdir(exist_ok=True)
+    man = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    idx = pd.bdate_range("2019-11-01", "2020-03-31")
+    for k, (name, drop) in enumerate(missing_days.items()):
+        px = 50.0 + np.arange(len(idx), dtype=float) * (1.0 + 0.1 * k)
+        df = pd.DataFrame({"Date": idx.strftime("%Y-%m-%d"), "Open": px, "High": px + 1, "Low": px - 1,
+                           "Close": px, "Volume": 1e9})
+        df = df[~df["Date"].isin(drop)]
+        p = root / "ucits" / f"{name}.csv"
+        df.to_csv(p, index=False, lineterminator="\n")
+        man["ticker"][name] = {"sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+    (root / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+
+
+G4_UNIVERSE = {**UNIVERSE, "CSPX.L": "G4", "EXS1.DE": "G4"}
+G4_HOLIDAYS = {"CSPX.L": [], "EXS1.DE": ["2019-12-31"]}  # come nello snapshot reale: Xetra chiusa il 31/12
+
+
+def test_holdout_opens_when_g4_calendars_differ_on_the_last_selection_day(gate):
+    """N1 (E1 della seconda revisione): le impronte sono per strumento fino al 2019-12-31, non fino
+    al calendario comune dei G4. Xetra era chiusa il 31/12/2019, Londra no: con l'holdout chiuso
+    l'ultima barra comune e' il 30/12, all'apertura il taglio dei G4 e' nel 2020. Le barre <=
+    2019-12-31 devono essere le stesse nei due caricamenti, altrimenti l'impronta non coincide."""
+    add_ucits(gate, G4_HOLIDAYS)
+    closed = se.load_snapshot(gate, tickers=G4_UNIVERSE)
+    assert closed.g4_last_common == pd.Timestamp("2019-12-30")  # l'ultima barra comune e' sempre riportata
+    assert closed.data["CSPX.L"].index.max() == pd.Timestamp("2019-12-31")  # ma non taglia la selezione
+    assert closed.data["EXS1.DE"].index.max() == pd.Timestamp("2019-12-30")
+    se.freeze_finalists([FIN_A], closed.data)  # come lo chiama run_congela
+    snap = se.load_snapshot(gate, tickers=G4_UNIVERSE, holdout_unlocked=True)
+    assert snap.data["CSPX.L"].index.max() == pd.Timestamp("2020-03-31")
+    assert se.HOLDOUT_OPENED_PATH.is_file()
+    # ... e i dati che escono dall'apertura passano il cancello del simulatore
+    se.simulate_swing({tk: snap.data[tk] for tk in ("AAA", "SPY", "CSPX.L", "EXS1.DE")}, snap.aux,
+                      snap.groups, frozen_rule(), BASE, start="2020-01-02", end="2020-03-31",
+                      holdout_unlocked=True)
+
+
+def test_g4_are_cut_at_the_last_common_bar_only_after_the_selection_end(gate):
+    """1.3: dopo l'apertura l'ultima barra comune ai G4 taglia ancora tutti gli UCITS."""
+    add_ucits(gate, G4_HOLIDAYS)
+    csv = gate / "ucits" / "CSPX.L.csv"
+    lines = csv.read_text(encoding="utf-8").splitlines()
+    csv.write_text("\n".join(lines[:-5]) + "\n", encoding="utf-8")  # finisce 5 sedute prima
+    se.freeze_finalists([FIN_A], se.load_snapshot(gate, tickers=G4_UNIVERSE, verify=False).data)
+    snap = se.load_snapshot(gate, tickers=G4_UNIVERSE, holdout_unlocked=True, verify=False)
+    assert snap.g4_last_common == snap.data["CSPX.L"].index.max() < pd.Timestamp("2020-03-31")
+    assert snap.data["EXS1.DE"].index.max() == snap.g4_last_common
+
+
+def test_g4_fingerprint_is_still_tied_to_the_data_before_2020(gate):
+    """N1: la correzione non rende l'impronta dei G4 piu' debole: un dato di un UCITS cambiato prima
+    del 2020 impedisce comunque l'apertura."""
+    add_ucits(gate, G4_HOLIDAYS)
+    se.freeze_finalists([FIN_A], se.load_snapshot(gate, tickers=G4_UNIVERSE).data)
+    csv = gate / "ucits" / "CSPX.L.csv"
+    csv.write_text(csv.read_text(encoding="utf-8").replace("2019-12-31,", "2019-12-31,9", 1),
+                   encoding="utf-8")
+    with pytest.raises(se.HoldoutLocked, match="CSPX.L|impronta"):
+        se.load_snapshot(gate, tickers=G4_UNIVERSE, holdout_unlocked=True, verify=False)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+
+
+def test_finaliste_can_freeze_extra_fields_but_never_replace_the_engine_ones(gate):
+    closed = se.load_snapshot(gate, tickers=UNIVERSE)
+    with pytest.raises(ValueError, match="prereg_sha256"):
+        se.freeze_finalists([FIN_A], closed.data, extra={"prereg_sha256": "0" * 64})
+    assert not se.FINALISTS_PATH.exists()
+    se.freeze_finalists([FIN_A], closed.data, extra={"manifest_sha256": se.manifest_sha256(gate)})
+    info = se.load_finalists()
+    assert info["extra"]["manifest_sha256"] == se.manifest_sha256(gate)
+    assert {"prereg_sha256", "ticker_fingerprints"} <= set(info["extra"])
+
+
+def test_opening_checks_the_frozen_manifest_sha256(gate):
+    """N3: finaliste.json congela lo sha256 di manifest.json; un altro snapshot, anche coerente con
+    se stesso (CSV e manifest rifatti), non apre l'holdout."""
+    closed = se.load_snapshot(gate, tickers=UNIVERSE)
+    se.freeze_finalists([FIN_A], closed.data, extra={"manifest_sha256": se.manifest_sha256(gate)})
+    with pytest.raises(se.HoldoutLocked, match="verify"):  # senza verifica non si puo' confermare
+        se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True, verify=False)
+    other = gate.parent / "altro"
+    write_snapshot(other, tweak=lambda name, df: df.assign(Volume=df["Volume"] * 2) if name == "AAA" else df)
+    with pytest.raises(se.HoldoutLocked, match="manifest"):  # solo il Volume cambia: l'impronta OHLC non lo vede
+        se.load_snapshot(other, tickers=UNIVERSE, holdout_unlocked=True)
+    assert not se.HOLDOUT_OPENED_PATH.exists()
+    se.load_snapshot(gate, tickers=UNIVERSE, holdout_unlocked=True)  # lo snapshot congelato si apre
+    assert se.HOLDOUT_OPENED_PATH.is_file()
+
+
+def test_finaliste_with_a_malformed_frozen_hash_is_refused(gate):
+    se.freeze_finalists([FIN_A], se.load_snapshot(gate, tickers=UNIVERSE).data,
+                        extra={"code_sha256": "non-esadecimale"})
+    with pytest.raises(se.HoldoutLocked, match="code_sha256"):
+        se.load_finalists()
+
+
+def test_text_hashes_do_not_depend_on_line_endings(tmp_path, monkeypatch):
+    """N10: stesso testo con LF o CRLF (Windows, git autocrlf) = stesso hash."""
+    lf, crlf, mixed = tmp_path / "lf.txt", tmp_path / "crlf.txt", tmp_path / "misto.txt"
+    lf.write_bytes(b"a" + chr(10).encode() + b"b" + chr(10).encode())
+    crlf.write_bytes(b"a" + chr(13).encode() + chr(10).encode() + b"b" + chr(13).encode() + chr(10).encode())
+    mixed.write_bytes(b"a" + chr(13).encode() + chr(10).encode() + b"b" + chr(10).encode())
+    assert se.sha256_file(lf) != se.sha256_file(crlf)  # i byte grezzi differiscono
+    assert se.sha256_text(lf) == se.sha256_text(crlf) == se.sha256_text(mixed)
+    assert se.sha256_text(lf) == hashlib.sha256(lf.read_bytes()).hexdigest()
+    # il prereg: una copia con CRLF ha ancora l'hash congelato
+    fake = tmp_path / "PREREG_SWING.md"
+    fake.write_bytes(se.normalize_eol(se.PREREG_PATH.read_bytes()).replace(chr(10).encode(), chr(13).encode() + chr(10).encode()))
+    fake_sha = tmp_path / "PREREG_SWING.sha256"
+    fake_sha.write_text(se.PREREG_SHA_PATH.read_text(encoding="utf-8-sig"), encoding="utf-8")
+    monkeypatch.setattr(se, "PREREG_PATH", fake)
+    monkeypatch.setattr(se, "PREREG_SHA_PATH", fake_sha)
+    assert se._prereg_sha256() == fake_sha.read_text(encoding="utf-8-sig").split()[0].lower()
+    assert chr(13).encode() + chr(10).encode() in fake.read_bytes()
 
 
 # --------------------------------------------------------------------------------------
@@ -1014,16 +1289,101 @@ def test_benchmarks_equal_volatility_and_excess_series():
     assert out["exposure_mean"] == 0.5 and env.n == 30
 
 
-def test_c2_equal_weight_rebalances_monthly_and_starts_after_eligibility():
-    cal = pd.bdate_range("2010-01-04", periods=520)
-    flat_df = pd.DataFrame({"Open": 10.0, "High": 10.0, "Low": 10.0, "Close": 10.0, "Volume": 1e9}, index=cal)
-    up = flat_df * np.array([1, 1, 1, 1, 1.0])
+C2_CAL = pd.bdate_range("2010-01-04", periods=520)
+
+
+def c2_market():
+    """AAPL (G1) sale dello 0,1% al giorno, SPY (G3) e QQQ (G3) restano piatti; tutti ammissibili."""
+    flat_df = pd.DataFrame({"Open": 10.0, "High": 10.0, "Low": 10.0, "Close": 10.0, "Volume": 1e9},
+                           index=C2_CAL)
+    up = flat_df.copy()
     up["Close"] = 10.0 * 1.001 ** np.arange(520)
     up["Open"], up["High"], up["Low"] = up["Close"], up["Close"], up["Close"]
-    data = {"UP": up, "FLAT": flat_df}
-    r = se.c2_equal_weight_returns(data, {"UP": "G3", "FLAT": "G3"}, cal)
+    return {"AAPL": up, "SPY": flat_df.copy(), "QQQ": flat_df.copy()}, {"AAPL": "G1", "SPY": "G3", "QQQ": "G3"}
+
+
+def test_c2_equal_weight_rebalances_monthly_and_starts_after_eligibility():
+    data, grp = c2_market()
+    data = {"SPY": data["AAPL"], "QQQ": data["QQQ"]}  # SPY sale, QQQ piatto, entrambi in U_E
+    r = se.c2_equal_weight_returns(data, {"SPY": "G3", "QQQ": "G3"}, C2_CAL, ["QQQ", "SPY"], "U_E")
     assert r.iloc[:200].abs().sum() == 0.0  # prima di 252 barre ammissibili e del primo fine mese: fuori
     assert r.iloc[-1] == pytest.approx(0.5 * 0.001 / (1.0 + 0.0) * 1.0, rel=0.05)
+
+
+def test_c2_requires_an_explicit_universe_and_never_defaults_to_all_data():
+    """A1: senza universo (o senza il suo nome) il C2 non si calcola."""
+    data, grp = c2_market()
+    with pytest.raises(ValueError, match="universo esplicito"):
+        se.c2_equal_weight_returns(data, grp, C2_CAL, None, "U_S")
+    with pytest.raises(ValueError, match="nome dell'universo"):
+        se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL"], None)
+    with pytest.raises(ValueError, match="nome dell'universo"):
+        se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL"])  # firma vecchia a 4 argomenti
+    with pytest.raises(ValueError, match="sconosciuto"):
+        se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL"], "TUTTI")
+    with pytest.raises(ValueError, match="vuoto"):
+        se.c2_equal_weight_returns(data, grp, C2_CAL, [], "U_S")
+    with pytest.raises(TypeError):
+        se.c2_equal_weight_returns(data, grp, C2_CAL)  # nemmeno il default "tutti i ticker di data"
+
+
+@pytest.mark.parametrize(("name", "tickers", "outside"), [
+    ("U_S", ["AAPL", "SPY"], ["SPY"]),  # azioni + un ETF
+    ("U_E", ["AAPL", "SPY"], ["AAPL"]),  # ETF + un'azione G1
+    ("U_E", ["SPY", "CSPX.L"], ["CSPX.L"]),  # un UCITS G4 fuori da U_E
+    ("U_A", ["AAPL", "SPY", "CSPX.L"], ["CSPX.L"]),
+    ("G4", ["CSPX.L", "SPY"], ["SPY"]),
+])
+def test_c2_refuses_instruments_outside_the_universe_of_the_family(name, tickers, outside):
+    data, grp = c2_market()
+    data["CSPX.L"], grp["CSPX.L"] = data["SPY"].copy(), "G4"
+    with pytest.raises(ValueError, match="fuori dall'universo") as exc:
+        se.c2_equal_weight_returns(data, grp, C2_CAL, tickers, name)
+    assert all(tk in str(exc.value) for tk in outside)
+
+
+def test_c2_universes_follow_the_prereg_lists():
+    assert se.UNIVERSES["U_S"] == frozenset(se.G1_TICKERS)
+    assert se.UNIVERSES["U_E"] == frozenset(se.G2_TICKERS) | frozenset(se.G3_TICKERS)
+    assert se.UNIVERSES["U_A"] == frozenset(se.G1_TICKERS) | se.UNIVERSES["U_E"]
+    assert se.UNIVERSES["G4"] == frozenset(se.G4_TICKERS)
+
+
+def test_c2_on_the_right_universe_differs_from_the_all_data_basket():
+    """E8 della revisione: sul solo U_S il C2 e' molto piu' alto che sul paniere misto."""
+    data, grp = c2_market()
+    only_stock = se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL"], "U_S")
+    mixed = se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL", "SPY", "QQQ"], "U_A")
+    assert only_stock.iloc[-1] == pytest.approx(0.001, rel=0.05)
+    assert mixed.iloc[-1] == pytest.approx(0.001 / 3, rel=0.05)
+    assert only_stock.mean() > 2.5 * mixed.mean()
+
+
+@pytest.mark.parametrize(("family", "params", "name"), [
+    ("F1", {"universe": "U_S"}, "U_S"), ("F1", {"universe": "U_E"}, "U_E"), ("F2", {}, "U_A"),
+    ("F3", {}, "U_E"), ("F4", {}, "U_E"), ("F5", {}, "U_S"), ("f5", {}, "U_S"),
+])
+def test_family_universe_name_follows_the_prereg(family, params, name):
+    assert se.family_universe_name(family, params) == name
+
+
+def test_family_universe_name_rejects_unknown_families_and_f1_without_universe():
+    for fam, params in (("F1", {}), ("F1", {"universe": "U_A"}), ("F9", {})):
+        with pytest.raises(ValueError):
+            se.family_universe_name(fam, params)
+
+
+def test_c2_for_rule_takes_the_universe_of_the_configuration(monkeypatch):
+    data, grp = c2_market()
+    monkeypatch.setitem(se.UNIVERSES, "U_S", frozenset({"AAPL"}))
+    monkeypatch.setitem(se.UNIVERSES, "U_E", frozenset({"SPY", "QQQ"}))
+    f5 = Scripted(Env(5), family="F5", params={"H": 5})
+    f3 = Scripted(Env(5), family="F3", params={"H": 5})
+    c2_s = se.c2_for_rule(data, grp, C2_CAL, f5)  # le azioni: solo AAPL, SPY e QQQ restano fuori
+    pd.testing.assert_series_equal(c2_s, se.c2_equal_weight_returns(data, grp, C2_CAL, ["AAPL"], "U_S"))
+    assert se.c2_for_rule(data, grp, C2_CAL, f3).abs().sum() == 0.0  # ETF piatti, AAPL non entra
+    with pytest.raises(ValueError, match="nessuno strumento"):
+        se.c2_for_rule({"AAPL": data["AAPL"]}, grp, C2_CAL, f3)
 
 
 def test_write_run_creates_files_and_ledger(tmp_path):

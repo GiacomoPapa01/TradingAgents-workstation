@@ -5,7 +5,7 @@ congelato: griglie, ID e definizioni sono quelli del documento, senza aggiunte. 
 (``research/swing_engine.py``) e le statistiche (``research/swing_stats.py``) si usano cosi' come
 sono: qui non si riscrive nessuna utilita'.
 
-F5, inversione di breve sulle azioni nel trend lungo (U_S = G1, 50 azioni)
+F5, inversione di breve sulle azioni nel trend lungo (U_S = G1, lista chiusa di 1.1)
     Stessa meccanica di ribilanciamento di F4 (modo "rebalance" del motore). Ogni H sedute, tra le
     azioni ammissibili con Close_t > SMA200_t si ordinano per C_t / C_{t-L} - 1 CRESCENTE e
     l'insieme obiettivo sono i k peggiori. Nessuno stop, nessun target, solo lungo.
@@ -35,13 +35,12 @@ from typing import Any
 
 import pandas as pd
 
-from research import swing_engine as se
-from research import swing_stats as ss
+from research import swing_engine as se, swing_stats as ss
 
 FAMILY = "F5"
 FAMILY_NUMBER = 5  # 10.6: famiglia 1-5
 SMA_WINDOW = 200  # condizione di trend: Close_t > SMA200_t
-U_S: tuple[str, ...] = tuple(se.G1_TICKERS)  # 1.1: 50 azioni USA
+U_S: tuple[str, ...] = tuple(se.G1_TICKERS)  # 1.1: G1 (il testo dice n = 50, la lista ha 51 nomi)
 COUNTS_AS_TRIAL = False  # 2.7 e 2.8: i controlli non sono prove
 
 # 2.6, ESATTAMENTE: (ID, L, k, H)
@@ -75,11 +74,18 @@ class F5Rule:
     def __init__(
         self, config_id: str, lookback: int, k: int, hold: int,
         universe: Collection[str] | None = None,
+        *,
+        sma_window: int = SMA_WINDOW,
     ) -> None:
-        if lookback < 1 or k < 1 or hold < 1:
-            raise ValueError("L, k e H devono essere >= 1")
+        if lookback < 1 or k < 1 or hold < 1 or sma_window < 1:
+            raise ValueError("L, k, H e sma_window devono essere >= 1")
+        if any(int(x) != x for x in (lookback, k, hold, sma_window)):
+            raise ValueError("L, k, H e sma_window devono essere interi")
         self.config_id = config_id
         self.params: dict[str, float | str] = {"L": int(lookback), "k": int(k), "H": int(hold)}
+        if int(sma_window) != SMA_WINDOW:  # non esposto dal prereg: in ``params`` solo se diverso (8.4)
+            self.params["sma_window"] = int(sma_window)
+        self.sma_window = int(sma_window)
         self.universe = None if universe is None else frozenset(universe)
         self._mom_col = f"mom{int(lookback)}"
 
@@ -89,7 +95,7 @@ class F5Rule:
     # -- indicatori (10.5), solo colonne causali: il valore in t dipende da righe <= t --
     def prepare(self, ohlcv: pd.DataFrame, aux: Mapping[str, pd.Series]) -> pd.DataFrame:
         out = ohlcv.copy()
-        out["sma200"] = se.sma(out["Close"], SMA_WINDOW)
+        out["sma200"] = se.sma(out["Close"], self.sma_window)  # nome colonna = quello del prereg
         out[self._mom_col] = se.momentum(out["Close"], int(self.params["L"]))
         return out
 
@@ -126,11 +132,28 @@ class F5Rule:
         return [tk for _, tk in ranked[:k]]  # A3: meno di k se gli strumenti in trend sono meno
 
 
-def make_rule(config_id: str, universe: Collection[str] | None = U_S) -> F5Rule:
-    """La configurazione F5 di ID dato ("F5-1" ... "F5-8")."""
+F5_OVERRIDES: tuple[str, ...] = ("L", "k", "H", "sma_window")
+
+
+def make_rule(
+    config_id: str, universe: Collection[str] | None = U_S, **override: float
+) -> F5Rule:
+    """La configurazione F5 di ID dato ("F5-1" ... "F5-8"), con override opzionali (8.4, G9).
+
+    ``override``: uno o piu' parametri sostituiti (``F5_OVERRIDES``), per i vicini a +-20% un
+    parametro alla volta. Senza override la regola e' quella del prereg. Un override non cambia
+    ``config_id``, non e' una prova (non entra in N = 40) e compare in ``params`` solo se diverso
+    dal valore del prereg (``sma_window`` solo se diversa da 200).
+    """
     for cid, lookback, k, hold in F5_GRID:
         if cid == config_id:
-            return F5Rule(cid, lookback, k, hold, universe)
+            unknown = sorted(set(override) - set(F5_OVERRIDES))
+            if unknown:
+                raise ValueError(f"override sconosciuti {unknown}: ammessi {list(F5_OVERRIDES)}")
+            return F5Rule(
+                cid, override.get("L", lookback), override.get("k", k), override.get("H", hold),
+                universe, sma_window=override.get("sma_window", SMA_WINDOW),
+            )
     raise KeyError(f"configurazione sconosciuta: {config_id!r}")
 
 
@@ -220,7 +243,7 @@ def c2_matched_exposure(
     ingresso al primo fine mese dopo l'ammissibilita', senza costi) sul calendario del giro.
     """
     uni = list(universe) if universe is not None else c2_universe(groups, list(data))
-    base = se.c2_equal_weight_returns(data, groups, result.calendar, uni)
+    base = se.c2_equal_weight_returns(data, groups, result.calendar, uni, "U_S")  # A1: universo dichiarato
     capital = float(result.meta.get("capital_eur", 1000.0))
     return c2_equal_exposure_returns(base, mean_exposure(result.daily, capital))
 

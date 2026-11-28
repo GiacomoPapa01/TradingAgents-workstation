@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -44,12 +45,16 @@ OHLCV = [*OHLC, "Volume"]
 RESEARCH_DIR = Path.home() / ".tradingagents" / "ricerca" / "swing"
 SNAPSHOT_DIR = RESEARCH_DIR / "snapshot-20261127"
 FINALISTS_PATH = RESEARCH_DIR / "finaliste.json"
+HOLDOUT_OPENED_PATH = RESEARCH_DIR / "holdout_aperto.json"
+PREREG_PATH = Path(__file__).resolve().parent.parent / "docs" / "PREREG_SWING.md"
+PREREG_SHA_PATH = PREREG_PATH.with_suffix(".sha256")
 RUNS_DIR = RESEARCH_DIR / "giri"
 LEDGER_PATH = RESEARCH_DIR / "registro_giri.jsonl"
 
 LAST_BAR = pd.Timestamp("2026-11-25")  # 1.3: nessuna barra oltre questa data
 HOLDOUT_START = pd.Timestamp("2020-01-02")
 SELECTION_END = pd.Timestamp("2019-12-31")  # 3.5: nella selezione i dati si troncano qui
+FINGERPRINT_START = "2005-01-03"  # 5.3 punto 4: impronta dei dati dal 2005-01-03 al 2019-12-31
 
 BLOCKS: dict[str, tuple[str, str]] = {  # 5.1
     "riscaldamento": ("2005-01-03", "2005-12-30"),
@@ -95,6 +100,17 @@ G4_SPREAD = {  # 4.3, per lato
     "IGLN.L": 0.00018, "EUNA.DE": 0.00043, "XY4P.DE": 0.00034,
 }
 
+# Universi delle famiglie (1.1): U_S = G1, U_E = G2 + G3, U_A = G1 + G2 + G3; G4 solo per 5.4.
+# Dizionario volutamente modificabile: i test con ticker sintetici lo sostituiscono con monkeypatch.
+UNIVERSES: dict[str, frozenset[str]] = {
+    "U_S": frozenset(G1_TICKERS),
+    "U_E": frozenset((*G2_TICKERS, *G3_TICKERS)),
+    "U_A": frozenset((*G1_TICKERS, *G2_TICKERS, *G3_TICKERS)),
+    "G4": frozenset(G4_TICKERS),
+}
+FAMILY_UNIVERSE = {"F2": "U_A", "F3": "U_E", "F4": "U_E", "F5": "U_S"}  # F1 lo da ``params``
+N_TRIALS = 40  # 2.8: le prove della correzione per test multipli
+
 TRADE_COLUMNS = [
     "config_id", "family", "block", "scenario", "size_eur", "offset", "ticker", "group",
     "signal_date", "entry_date", "exit_date", "entry_idx", "exit_idx", "exit_type", "reason",
@@ -112,7 +128,11 @@ REJECT_REASONS = ("salto in apertura", "posti", "liquidità", "barra mancante", 
 
 
 class HoldoutLocked(RuntimeError):
-    """Si e' chiesto un dato dal 2020-01-02 in poi senza finaliste.json e senza il flag di apertura."""
+    """Si e' chiesto un dato dal 2020-01-02 in poi senza finaliste.json valido e senza il flag."""
+
+
+class HoldoutAlreadyOpened(HoldoutLocked):
+    """``holdout_aperto.json`` esiste gia': l'holdout si apre una volta sola (5.3 punto 5)."""
 
 
 # --------------------------------------------------------------------------------------
@@ -407,6 +427,21 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def normalize_eol(data: bytes) -> bytes:
+    """Terminatori di riga LF (CRLF e CR isolati diventano LF): N10, l'hash non cambia tra Windows e git."""
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def sha256_text(path: Path | str) -> str:
+    """sha256 di un file di TESTO con i terminatori di riga normalizzati (LF), come per il codice (N10)."""
+    return hashlib.sha256(normalize_eol(Path(path).read_bytes())).hexdigest()
+
+
+def manifest_sha256(root: Path | str) -> str:
+    """sha256 di ``manifest.json`` (righe normalizzate): congela lo snapshot, volumi compresi (N3)."""
+    return sha256_text(Path(root) / "manifest.json")
+
+
 def read_csv_strict(path: Path) -> pd.DataFrame:
     """CSV con l'intestazione esatta, date ISO crescenti e senza duplicati (10.1)."""
     df = pd.read_csv(path)
@@ -420,16 +455,195 @@ def read_csv_strict(path: Path) -> pd.DataFrame:
     return out
 
 
-def check_holdout_access(
-    end: Any, holdout_unlocked: bool, finalists_path: Path | str | None = FINALISTS_PATH
+_CONFIG_RE = re.compile(r"^F([1-5])-\d+$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _norm_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Parametri in forma confrontabile (numeri come float, il resto come testo)."""
+    out: dict[str, Any] = {}
+    for k, v in dict(params).items():
+        if isinstance(v, (bool, np.bool_)):
+            out[str(k)] = bool(v)
+        elif isinstance(v, (int, float, np.integer, np.floating)):
+            out[str(k)] = float(v)
+        else:
+            out[str(k)] = str(v)
+    return out
+
+
+def _prereg_sha256() -> str:
+    """sha256 di PREREG_SWING.md, verificato contro PREREG_SWING.sha256 (il documento e' congelato)."""
+    actual = sha256_text(PREREG_PATH)  # N10: righe normalizzate (LF)
+    try:
+        frozen = PREREG_SHA_PATH.read_text(encoding="utf-8-sig").split()[0].lower()
+    except (OSError, IndexError) as exc:
+        raise HoldoutLocked(f"impossibile leggere {PREREG_SHA_PATH.name}: {exc}") from exc
+    if actual != frozen:
+        raise HoldoutLocked("PREREG_SWING.md non coincide con PREREG_SWING.sha256: documento modificato")
+    return actual
+
+
+def _ticker_fingerprints(data: Mapping[str, pd.DataFrame]) -> dict[str, str]:
+    return {tk: data_fingerprint({tk: df}, FINGERPRINT_START, str(SELECTION_END.date()))
+            for tk, df in sorted(data.items())}
+
+
+def _check_finalist_entries(entries: Any) -> None:
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 2:
+        raise HoldoutLocked("finaliste.json: servono 1 o 2 finaliste (5.3 punto 4)")
+    families = set()
+    for e in entries:
+        m = _CONFIG_RE.match(str(e.get("config_id", ""))) if isinstance(e, dict) else None
+        if m is None or e.get("family") != f"F{m.group(1)}" or not isinstance(e.get("params"), dict):
+            raise HoldoutLocked(f"finaliste.json: voce non valida {e!r}")
+        families.add(e["family"])
+    if len(families) != len(entries):
+        raise HoldoutLocked("finaliste.json: al piu' una finalista per famiglia")
+
+
+def freeze_finalists(
+    finalists: Sequence[Mapping[str, Any]], data: Mapping[str, pd.DataFrame],
+    path: Path | str | None = None, *, extra: Mapping[str, Any] | None = None,
+) -> Path:
+    """Scrive ``finaliste.json`` (5.3 punto 4) con ``freeze_selection`` (modalita' "x").
+
+    ``finalists``: al piu' 2 voci ``{"config_id", "family", "params"}``, al piu' una per famiglia.
+    Il file contiene i parametri, l'impronta ``data_fingerprint`` di ``data`` dal 2005-01-03 al
+    2019-12-31 (``data`` = tutto lo snapshot caricato con holdout chiuso), le impronte per strumento
+    e lo sha256 di PREREG_SWING.md. Non sovrascrive mai.
+
+    ``extra`` (N3, N4): altri campi da congelare nello stesso file, per esempio ``manifest_sha256``,
+    ``code_sha256`` e le impostazioni del giro; non possono sostituire i campi del motore.
+    """
+    own = {"prereg_sha256": _prereg_sha256(), "ticker_fingerprints": _ticker_fingerprints(data)}
+    clash = sorted(set(extra or {}) & set(own))
+    if clash:
+        raise ValueError(f"extra non puo' sostituire i campi del motore: {clash}")
+    entries = [{"config_id": str(f["config_id"]), "family": str(f["family"]),
+                "params": _norm_params(f["params"])} for f in finalists]
+    _check_finalist_entries(entries)
+    return freeze_selection(
+        FINALISTS_PATH if path is None else path,
+        {"finalists": entries},
+        data_fingerprint(data, FINGERPRINT_START, str(SELECTION_END.date())),
+        extra={**dict(extra or {}), **own},
+    )
+
+
+def load_finalists() -> dict[str, Any]:
+    """Legge e VALIDA ``FINALISTS_PATH`` (percorso fisso, non un parametro). Solleva HoldoutLocked.
+
+    Controlla: file presente e leggibile; 1-2 finaliste con ID e famiglia coerenti; ``fingerprint`` e
+    impronte per strumento esadecimali; sha256 del prereg uguale a quello di PREREG_SWING.sha256 (e
+    al documento su disco).
+    """
+    path = Path(FINALISTS_PATH)
+    if not path.is_file():
+        raise HoldoutLocked("manca finaliste.json: l'holdout resta chiuso (5.3)")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        params, extra, fp = payload["params"], payload["extra"], payload["fingerprint"]
+        entries = params["finalists"]
+        per_ticker = extra["ticker_fingerprints"]
+        frozen_prereg = extra["prereg_sha256"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise HoldoutLocked(f"finaliste.json non valido: {exc!r}") from exc
+    _check_finalist_entries(entries)
+    if not isinstance(fp, str) or not _HEX64.match(fp):
+        raise HoldoutLocked("finaliste.json: impronta dei dati non valida")
+    if (not isinstance(per_ticker, dict) or not per_ticker
+            or not all(isinstance(v, str) and _HEX64.match(v) for v in per_ticker.values())):
+        raise HoldoutLocked("finaliste.json: impronte per strumento non valide")
+    if frozen_prereg != _prereg_sha256():
+        raise HoldoutLocked("finaliste.json: sha256 del prereg diverso da quello congelato")
+    for key in ("manifest_sha256", "code_sha256", "selezione_sha256"):  # N3, N4: se ci sono, esadecimali
+        if key in extra and not (isinstance(extra[key], str) and _HEX64.match(extra[key])):
+            raise HoldoutLocked(f"finaliste.json: {key} non valido")
+    return {"payload": payload, "finalists": {e["config_id"]: e for e in entries}, "extra": extra,
+            "fingerprint": fp, "ticker_fingerprints": per_ticker, "sha256": sha256_file(path)}
+
+
+def _check_data_matches_freeze(
+    data: Mapping[str, pd.DataFrame], info: Mapping[str, Any], *, whole: bool
 ) -> None:
-    """Audit 11: le date >= 2020-01-02 servono sia il flag sia finaliste.json."""
+    """Le barre <= 2019-12-31 di ``data`` sono quelle congelate (impronte per strumento; se ``whole``
+    anche l'impronta globale, quindi tutto lo snapshot e nient'altro)."""
+    frozen = info["ticker_fingerprints"]
+    for tk, fp in _ticker_fingerprints(data).items():
+        if frozen.get(tk) != fp:
+            raise HoldoutLocked(f"{tk}: i dati non coincidono con l'impronta di finaliste.json")
+    if whole and data_fingerprint(
+            data, FINGERPRINT_START, str(SELECTION_END.date())) != info["fingerprint"]:
+        raise HoldoutLocked("l'impronta dei dati non coincide con quella di finaliste.json")
+
+
+def check_holdout_access(end: Any, holdout_unlocked: bool) -> None:
+    """Audit 11, 5.3 punto 5: le date >= 2020-01-02 servono sia il flag sia un finaliste.json VALIDO."""
     if pd.Timestamp(end) < HOLDOUT_START:
         return
     if not holdout_unlocked:
         raise HoldoutLocked(f"data {pd.Timestamp(end).date()} >= 2020-01-02: manca --apri-holdout")
-    if finalists_path is None or not Path(finalists_path).exists():
-        raise HoldoutLocked("manca finaliste.json: l'holdout resta chiuso (5.3)")
+    load_finalists()
+
+
+def _read_opened() -> dict[str, Any] | None:
+    path = Path(HOLDOUT_OPENED_PATH)
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HoldoutLocked(f"holdout_aperto.json illeggibile: {exc!r}") from exc
+
+
+def open_holdout(data: Mapping[str, pd.DataFrame], *, now: datetime | None = None) -> Path:
+    """L'UNICA apertura: scrive ``holdout_aperto.json`` (modalita' "x"). Una seconda apertura fallisce.
+
+    ``data``: lo snapshot completo come l'ha congelato ``freeze_finalists``. La chiama
+    ``load_snapshot`` quando deve restituire barre >= 2020-01-02.
+    """
+    info = load_finalists()
+    if Path(HOLDOUT_OPENED_PATH).exists():
+        raise HoldoutAlreadyOpened("holdout_aperto.json esiste: l'holdout e' gia' stato aperto (5.3)")
+    _check_data_matches_freeze(data, info, whole=True)
+    record = {
+        "opened": (now or datetime.now()).isoformat(timespec="seconds"),
+        "finalists_sha256": info["sha256"], "prereg_sha256": _prereg_sha256(),
+        "fingerprint": info["fingerprint"], "config_ids": sorted(info["finalists"]),
+    }
+    path = Path(HOLDOUT_OPENED_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8") as fh:
+            json.dump(record, fh, indent=2, ensure_ascii=False)
+    except FileExistsError as exc:
+        raise HoldoutAlreadyOpened("holdout_aperto.json esiste: l'holdout e' gia' stato aperto") from exc
+    return path
+
+
+def require_holdout_open(rule: Any | None, data: Mapping[str, pd.DataFrame]) -> None:
+    """Cancello comune a ``simulate_swing``, ``snapshot_signals``, C1 e C2 per le date >= 2020-01-02.
+
+    Servono: finaliste.json valido; holdout gia' aperto con ``load_snapshot`` (holdout_aperto.json,
+    scritto da ``open_holdout`` e legato allo stesso finaliste.json); se ``rule`` e' data, deve
+    essere una delle finaliste con gli stessi parametri congelati; i dati ricevuti devono avere le
+    impronte congelate. Non apre nulla e non scrive nulla.
+    """
+    info = load_finalists()
+    opened = _read_opened()
+    if opened is None:
+        raise HoldoutLocked("l'holdout non e' stato aperto (manca holdout_aperto.json): "
+                            "si apre solo con load_snapshot (5.3 punto 5)")
+    if opened.get("finalists_sha256") != info["sha256"]:
+        raise HoldoutLocked("holdout_aperto.json non si riferisce a questo finaliste.json")
+    if rule is not None:
+        frozen = info["finalists"].get(str(rule.config_id))
+        if frozen is None:
+            raise HoldoutLocked(f"{rule.config_id} non e' una finalista congelata: nessun accesso all'holdout")
+        if _norm_params(rule.params) != frozen["params"]:
+            raise HoldoutLocked(f"{rule.config_id}: parametri diversi da quelli congelati")
+    _check_data_matches_freeze(data, info, whole=False)
 
 
 @dataclass
@@ -452,22 +666,37 @@ def load_snapshot(
     tickers: Mapping[str, str] | None = None,
     aux_files: Mapping[str, str] | None = None,
     holdout_unlocked: bool = False,
-    finalists_path: Path | str | None = FINALISTS_PATH,
     verify: bool = True,
 ) -> Snapshot:
-    """Carica lo snapshot. Rifiuta le date >= 2020-01-02 senza flag e senza finaliste.json.
+    """Carica lo snapshot. Le barre >= 2020-01-02 escono solo da QUI e una volta sola (5.3 punto 5).
 
-    ``end=None`` vuol dire "il massimo consentito": 2019-12-31 se l'holdout e' chiuso, altrimenti
-    2026-11-25. Le barre oltre il taglio non escono mai dal caricatore (audit 13). Per G4 il
-    taglio e' l'ultima barra comune a tutti gli UCITS caricati (1.3).
+    ``end=None`` vuol dire "il massimo consentito": 2019-12-31 con ``holdout_unlocked=False``,
+    altrimenti 2026-11-25. Per avere barre >= 2020-01-02 servono il flag e un ``finaliste.json``
+    valido in ``FINALISTS_PATH`` (percorso fisso: ID, parametri, sha256 del prereg, impronta dei
+    dati ricalcolata sullo snapshot caricato); la lettura scrive ``holdout_aperto.json`` (modalita'
+    "x") e una seconda apertura solleva ``HoldoutAlreadyOpened``. Le barre oltre il taglio non
+    escono mai dal caricatore (audit 13). Per G4 il taglio e' l'ultima barra comune a tutti gli
+    UCITS caricati (1.3), ma solo oltre il 2019-12-31 (N1): ``g4_last_common`` la riporta sempre.
+    Se ``finaliste.json`` congela lo sha256 di ``manifest.json`` (N3), l'apertura lo verifica.
     """
     root = Path(root)
-    unlocked = bool(holdout_unlocked) and finalists_path is not None and Path(finalists_path).exists()
     if end is None:
-        cut = LAST_BAR if unlocked else SELECTION_END
+        cut = LAST_BAR if holdout_unlocked else SELECTION_END
     else:
-        check_holdout_access(end, holdout_unlocked, finalists_path)
         cut = min(pd.Timestamp(end), LAST_BAR)
+    opens_holdout = cut >= HOLDOUT_START
+    if opens_holdout:
+        if not holdout_unlocked:
+            raise HoldoutLocked(f"data {cut.date()} >= 2020-01-02: manca --apri-holdout")
+        info = load_finalists()
+        if Path(HOLDOUT_OPENED_PATH).exists():
+            raise HoldoutAlreadyOpened("holdout_aperto.json esiste: l'holdout e' gia' stato aperto (5.3)")
+        frozen_manifest = info["extra"].get("manifest_sha256")  # N3: lo snapshot e' quello congelato
+        if frozen_manifest is not None:
+            if not verify:
+                raise HoldoutLocked("finaliste.json congela il manifest: serve verify=True per aprire")
+            if manifest_sha256(root) != frozen_manifest:
+                raise HoldoutLocked("manifest.json diverso da quello congelato in finaliste.json")
     universe = dict(tickers) if tickers is not None else default_universe()
     aux_spec = {"VIX": "_VIX.csv"} if aux_files is None else dict(aux_files)
 
@@ -492,8 +721,12 @@ def load_snapshot(
     g4_common = None
     if g4:
         g4_common = min(data[tk].index[-1] for tk in g4)
+        # N1: il taglio comune non tocca mai le barre <= 2019-12-31. Con l'holdout chiuso Xetra non ha
+        # la barra del 31/12 e Londra si': tagliare al 30/12 renderebbe l'impronta di ogni UCITS
+        # diversa da quella calcolata all'apertura (taglio nel 2026) e l'holdout non si aprirebbe mai.
+        g4_cut = max(g4_common, SELECTION_END)
         for tk in g4:
-            data[tk] = data[tk].loc[data[tk].index <= g4_common]
+            data[tk] = data[tk].loc[data[tk].index <= g4_cut]
 
     aux: dict[str, pd.Series] = {}
     for name, rel in aux_spec.items():
@@ -504,6 +737,8 @@ def load_snapshot(
         if name in data:
             s = data[name]["Close"]
             aux[name] = s[s > 0].dropna()
+    if opens_holdout:
+        open_holdout(data)  # scrive holdout_aperto.json solo dopo il controllo delle impronte
     return Snapshot(data=data, aux=aux, groups=universe, cut=cut, g4_last_common=g4_common)
 
 
@@ -692,14 +927,23 @@ def snapshot_signals(
     *,
     calendar_key: str = "SPY",
     costs: SwingCosts | None = None,
+    holdout_unlocked: bool = False,
 ) -> dict[str, Any]:
     """Segnali e priorita' alla chiusura ``date`` con i dati ricevuti, senza posizioni (audit 1).
+
+    Se ``date`` o una barra di ``data`` e' >= 2020-01-02 vale lo stesso cancello di
+    ``simulate_swing`` (flag + ``require_holdout_open``): nessun accesso senza finaliste.json.
 
     Percorso identico a quello del simulatore (stessa pulizia, stessa ammissibilita', stesse
     finestre ``righe <= date``). Il test di troncamento lo chiama con i dati completi e con i
     dati tagliati a ``date``: devono dare lo stesso risultato.
     """
     date = pd.Timestamp(date)
+    last_bar = max((df.index[-1] for df in data.values() if len(df)), default=date)
+    if max(date, last_bar) >= HOLDOUT_START:
+        if not holdout_unlocked:
+            raise HoldoutLocked("snapshot_signals: dati o data >= 2020-01-02 senza holdout_unlocked")
+        require_holdout_open(rule, data)
     costs = costs or make_costs("base")
     cleaned = _clean_all(data, groups, pd.Timestamp.max)
     calendar = _calendar(data, aux, calendar_key, "1900-01-01", pd.Timestamp.max)
@@ -805,8 +1049,10 @@ def simulate_swing(
     t0, t1 = pd.Timestamp(start), pd.Timestamp(end)
     if t1 < t0:
         raise ValueError("end precede start")
-    if t1 >= HOLDOUT_START and not holdout_unlocked:
-        raise HoldoutLocked("simulate_swing: end >= 2020-01-02 senza holdout_unlocked")
+    if t1 >= HOLDOUT_START:
+        if not holdout_unlocked:
+            raise HoldoutLocked("simulate_swing: end >= 2020-01-02 senza holdout_unlocked")
+        require_holdout_open(rule, data)  # finaliste.json valido, holdout aperto, regola congelata
     if entry_delay < 1 or int(entry_delay) != entry_delay:
         raise ValueError("entry_delay deve essere un intero >= 1")
     mode = _mode(rule)
@@ -1188,18 +1434,61 @@ def excess_series(r: pd.Series, spy_ret: pd.Series) -> tuple[pd.Series, float]:
     return r - w * spy, w
 
 
+def family_universe_name(family: str, params: Mapping[str, Any] | None = None) -> str:
+    """Nome dell'universo di una famiglia (2.1-2.6): F1 lo legge da ``params["universe"]``."""
+    fam = str(family).upper()
+    if fam == "F1":
+        name = (params or {}).get("universe")
+        if name not in ("U_S", "U_E"):
+            raise ValueError(f"F1 senza universo valido in params: {name!r}")
+        return str(name)
+    if fam not in FAMILY_UNIVERSE:
+        raise ValueError(f"famiglia sconosciuta: {family!r}")
+    return FAMILY_UNIVERSE[fam]
+
+
+def check_c2_universe(universe: Collection[str] | None, universe_name: str | None) -> list[str]:
+    """A1: il C2 si calcola solo sull'universo della famiglia (U_S, U_E, U_A o G4, 1.1 e 2.7).
+
+    Rifiuta (ValueError) un universo mancante o vuoto, un nome sconosciuto e ogni strumento che
+    non appartiene all'universo ``universe_name``. Restituisce i ticker ordinati.
+    """
+    if universe is None or isinstance(universe, str):
+        raise ValueError("C2: serve un universo esplicito (elenco di ticker), mai 'tutti i dati'")
+    if universe_name is None:
+        raise ValueError(f"C2: serve il nome dell'universo della famiglia, uno di {sorted(UNIVERSES)}")
+    if universe_name not in UNIVERSES:
+        raise ValueError(f"C2: universo {universe_name!r} sconosciuto, ammessi {sorted(UNIVERSES)}")
+    tks = sorted(set(universe))
+    if not tks:
+        raise ValueError("C2: universo vuoto")
+    outside = [tk for tk in tks if tk not in UNIVERSES[universe_name]]
+    if outside:
+        raise ValueError(f"C2: strumenti fuori dall'universo {universe_name}: {outside}")
+    return tks
+
+
 def c2_equal_weight_returns(
     data: Mapping[str, pd.DataFrame],
     groups: Mapping[str, str],
     calendar: pd.DatetimeIndex,
-    universe: Sequence[str] | None = None,
+    universe: Collection[str] | None,
+    universe_name: str | None = None,
 ) -> pd.Series:
     """C2 (2.7): pesi uguali sugli ammissibili a fine mese, ribilanciati all'ultima seduta del mese.
 
-    Senza costi. Uno strumento entra al primo fine mese dopo essere diventato ammissibile.
-    I pesi derivano tra un ribilanciamento e l'altro. Rendimento 0 per le barre mancanti.
+    A1: ``universe`` (ticker) e ``universe_name`` ("U_S", "U_E", "U_A" o "G4") sono OBBLIGATORI e
+    nessuna scorciatoia "tutti i ticker di data": se mancano o se un ticker non e' nell'universo
+    dichiarato si solleva ValueError (``check_c2_universe``). Per le date >= 2020-01-02 vale il
+    cancello dell'holdout. Senza costi. Uno strumento entra al primo fine mese dopo essere diventato
+    ammissibile. I pesi derivano tra un ribilanciamento e l'altro. Rendimento 0 per le barre mancanti.
     """
-    tks = sorted(universe if universe is not None else data)
+    tks = check_c2_universe(universe, universe_name)
+    absent = [tk for tk in tks if tk not in data or tk not in groups]
+    if absent:
+        raise KeyError(f"C2: strumenti dell'universo senza dati o senza gruppo: {absent}")
+    if len(calendar) and pd.Timestamp(calendar[-1]) >= HOLDOUT_START:
+        require_holdout_open(None, {tk: data[tk] for tk in tks})
     closes, elig = {}, {}
     for tk in tks:
         cl = data[tk] if "valid" in data[tk].columns else clean_frame(data[tk], groups[tk])
@@ -1229,6 +1518,23 @@ def c2_equal_weight_returns(
             n = el_a[j].sum()
             w = el_a[j] / n if n else np.zeros_like(w)
     return pd.Series(out, index=calendar, name="c2")
+
+
+def c2_for_rule(
+    data: Mapping[str, pd.DataFrame],
+    groups: Mapping[str, str],
+    calendar: pd.DatetimeIndex,
+    rule: Any,
+) -> pd.Series:
+    """C2 dell'universo della configurazione ``rule`` (U_S, U_E, U_A da famiglia e params).
+
+    Prende dai dati solo gli strumenti dell'universo; se nessuno e' presente solleva ValueError.
+    """
+    name = family_universe_name(rule.family, rule.params)
+    uni = [tk for tk in sorted(UNIVERSES[name]) if tk in data]
+    if not uni:
+        raise ValueError(f"C2: nessuno strumento di {name} nei dati ricevuti")
+    return c2_equal_weight_returns(data, groups, calendar, uni, name)
 
 
 def benchmarks(
